@@ -391,7 +391,8 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
      */
     protected isExpectedStartFailure(err:any):boolean {
         const message = err?.message
-        return message==='peripheral wait cancelled' || message==='peripheral not found'
+        return message==='peripheral wait cancelled' || message==='peripheral not found' || 
+                message==='wifi device wait cancelled' || message==='wifi device wait abandoned'
     }
 
     protected keyPressedHandler?: (event:any)=>void
