@@ -1,0 +1,58 @@
+{
+    "addresses":["192.168.1.1"],
+    "subtypes":[],
+    "name":"DCSIM Tacx Neo 2T",
+    "fqdn":"DCSIM Tacx Neo 2T._wahoo-fitness-tnp._tcp.local",
+    "host":"DCSIM Tacx Neo 2T.local",
+    "referer":{
+      "address":"192.168.1.1",
+      "family":"IPv4",
+      "port":5353,
+      "size":433},
+    "port":36866,
+    "type":"wahoo-fitness-tnp",
+    "protocol":"tcp",
+    "disableIPv6":true,
+    "txt":{
+      "ble-service-uuids":"0x1816,0x1818,0x180A,0xFC82,6E40FEC1-B5A3-F393-E0A9-E50E24DCCA9E",
+      "mac-address":"EC-DA-3B-1C-F9-EE",
+      "serial-number":"434300238"
+    },
+    "trainer": {
+      "riderWeight": 75,
+      "bikeWeight": 10,
+      "defaultGearRatio": 2.4
+    },
+    "services": [
+      { "uuid": "1816", "characteristics": [
+        { "uuid": "2A5D", "properties": ["read"], "value": "0d" },
+        { "uuid": "2A55", "properties": ["write"] }
+      ]},
+      { "uuid": "1818", "characteristics": [
+        { "uuid": "2A64", "properties": ["notify"] },
+        { "uuid": "2A66", "properties": ["write"] }
+      ]},
+      { "uuid": "180A", "characteristics": [
+        { "uuid": "2A29", "properties": ["read"], "value": "54616378" },
+        { "uuid": "2A24", "properties": ["read"], "value": "4e656f203254" },
+        { "uuid": "2A25", "properties": ["read"], "value": "3030303030303030" },
+        { "uuid": "2A27", "properties": ["read"], "value": "31" },
+        { "uuid": "2A26", "properties": ["read"], "value": "322e362e30" }
+      ]},
+      { "uuid": "FE59", "characteristics": [
+        { "uuid": "8EC90003-F315-4F60-9FB8-838830DAEA50", "properties": ["write", "notify"] }
+      ]},
+      { "uuid": "CF285001-00DB-15A1-0E3F-FFA5794C3719", "characteristics": [
+        { "uuid": "CF285002-00DB-15A1-0E3F-FFA5794C3719", "properties": ["write"] },
+        { "uuid": "CF285003-00DB-15A1-0E3F-FFA5794C3719", "properties": ["notify"] }
+      ]},
+      { "uuid": "FE03A000-17D0-470A-8798-4AD3E1C1F35B", "characteristics": [
+        { "uuid": "FE03A001-17D0-470A-8798-4AD3E1C1F35B", "properties": ["read"], "value": "00" },
+        { "uuid": "FE03A00F-17D0-470A-8798-4AD3E1C1F35B", "properties": ["write", "notify"] }
+      ]},
+      { "uuid": "FA1C030E-52D1-2062-0777-BC61F0B8E27B", "characteristics": [
+        { "uuid": "FA1C0302-52D1-2062-0777-BC61F0B8E27B", "properties": ["write"] },
+        { "uuid": "FA1C0301-52D1-2062-0777-BC61F0B8E27B", "properties": ["notify"] }
+      ]}
+    ]
+}

@@ -64,6 +64,12 @@ export const parseConfig = async (file:string) => {
         delete target.services
     }
 
+    // optional trainer with virtual shifting: { "riderWeight", "bikeWeight", "defaultGearRatio", ... }
+    if (target.trainer) {
+        props.trainer = target.trainer
+        delete target.trainer
+    }
+
     const emulator= new Emulator({...props,name,uuids})
 
     return {config:target,emulator}
