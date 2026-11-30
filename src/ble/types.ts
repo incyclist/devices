@@ -261,6 +261,8 @@ export interface IBlePeripheral {
     getInfo():BleDeviceIdentifier
     getAnnouncedServices(): string[]
     getDiscoveredServices(): string[]
+    /** the UUIDs of the characteristics discovered so far */
+    getKnownCharacteristics?(): string[]
 
     getInterface():IBleInterface<any>
 

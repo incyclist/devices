@@ -5,7 +5,7 @@ import { CSP, FTMS, FTMS_CP, FTMS_STATUS, HRS, INDOOR_BIKE_DATA, ROWER_DATA, TRE
 import { parseHeartRate } from "../characteristics/hr/measurement.js";
 import { TBleSensor } from "../base/sensor.js";
 import { beautifyUUID, bit, matches } from "../utils.js";
-import { IndoorBikeDataFlag, FitnessMachineStatusOpCode, FitnessMachineFeatureFlag, TargetSettingFeatureFlag, OpCode, OpCodeResut as OpCodeResult, ZWIFT_PLAY_UUID } from "./consts.js";
+import { IndoorBikeDataFlag, FitnessMachineStatusOpCode, FitnessMachineFeatureFlag, TargetSettingFeatureFlag, OpCode, OpCodeResut as OpCodeResult, ZWIFT_PLAY_UUID, ZWIFT_FC82_UUID, ZWIFT_SYNC_RX_UUID } from "./consts.js";
 import { InteruptableTask, TaskState } from "../../utils/task.js";
 import { BlePeripheral } from "../base/peripheral.js";
 import { Sport } from "../../types/sport.js";
@@ -666,6 +666,21 @@ export default class BleFitnessMachineDevice extends TBleSensor {
 
     supportsVirtualShifting(): boolean {
         return this.getSupportedServiceUUids()?.some( s=> matches(s,ZWIFT_PLAY_UUID))
+    }
+
+    /**
+     * Whether the device offers the Zwift protocol under the FC82 service.
+     *
+     * The service alone is trusted as long as no characteristics have been discovered. Once they are
+     * known, the command characteristic of the protocol must be one of them
+     */
+    supportsVirtualShiftingViaFC82(): boolean {
+        const hasService = this.getSupportedServiceUUids()?.some( s=> matches(s,ZWIFT_FC82_UUID))
+        if (!hasService)
+            return false
+
+        const characteristics = this.peripheral?.getKnownCharacteristics?.() ?? []
+        return characteristics.length===0 || characteristics.some( c=> matches(c,ZWIFT_SYNC_RX_UUID))
     }
 
 

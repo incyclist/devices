@@ -66,10 +66,17 @@ export default class BleFmAdapter extends BleAdapter<IndoorBikeData,BleFitnessMa
     }
 
     supportsVirtualShifting(): boolean {
-        if (!this.getFeatureToggle().has('VirtualShifting')) 
+        if (!this.getFeatureToggle().has('VirtualShifting'))
             return false
 
-        return this.device?.supportsVirtualShifting()??false
+        return (this.device?.supportsVirtualShifting()??false) || this.supportsVirtualShiftingViaFC82()
+    }
+
+    protected supportsVirtualShiftingViaFC82(): boolean {
+        if (!this.getFeatureToggle().has('VirtualShiftingFC82'))
+            return false
+
+        return this.device?.supportsVirtualShiftingViaFC82()??false
     }
 
     getSupportedCyclingModes() : Array<typeof CyclingMode> {

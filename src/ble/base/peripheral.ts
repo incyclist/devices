@@ -97,6 +97,10 @@ export class BlePeripheral implements IBlePeripheral {
         return this.discoveredServiceUUIds ??[]
     }
 
+    getKnownCharacteristics(): string[] {
+        return Object.keys(this.characteristics)
+    }
+
     getInfo(): BleDeviceIdentifier {
         return {
             id: this.announcement?.peripheral?.id,
