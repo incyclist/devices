@@ -9,6 +9,7 @@ import { BleMultiTransportInterfaceFactory } from "../factories/interface-factor
 import { InteruptableTask, TaskState } from "../../utils/task.js";
 import { TBleSensor } from "./sensor.js";
 import { resolveNextTick, sleep } from "../../utils/utils.js";
+import { HRS } from "../consts.js";
 
 
 export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice extends TBleSensor>  extends IncyclistDevice<BleDeviceProperties>  {
@@ -495,6 +496,27 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
 
     protected async checkCapabilities():Promise<void> {
         // to be implemeted by controllable adapters
+    }
+
+    /**
+     * Adds the HeartRate capability if the device also offers the Heart Rate service
+     *
+     * The capability is never removed again: an incomplete service discovery must not delete the heart rate
+     * selection of the user
+     *
+     * @returns true if the capability has been added
+     */
+    protected addHeartRateCapability():boolean {
+        if (this.capabilities.includes(IncyclistCapability.HeartRate) || !this.getSensor()?.hasService(HRS))
+            return false
+
+        this.capabilities.push(IncyclistCapability.HeartRate)
+        return true
+    }
+
+    protected emitCapabilitiesChanged():void {
+        this.logEvent({message:'device capabilities updated', name:this.getSettings().name, interface:this.getSettings().interface,capabilities: this.capabilities})    
+        this.emit('device-info', this.getSettings(), {capabilities:this.capabilities})
     }
 
     protected async initControl(_props?:BleStartProperties):Promise<void> {

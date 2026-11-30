@@ -13,6 +13,7 @@ export const CSP               = '1818'
 export const CSP_MEASUREMENT   = '2a63';
 export const CSP_FEATURE       = '2a65'
 
+export const HRS               = '180d'     // Heart Rate Service
 export const HR_MEASUREMENT    = '2a37';
 
 export const CSC               = '1816'

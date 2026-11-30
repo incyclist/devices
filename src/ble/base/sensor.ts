@@ -4,7 +4,7 @@ import { EventLogger } from "gd-eventlog";
 import { LegacyProfile } from "../../antv2/types.js";
 import { runWithTimeout, sleep } from "../../utils/utils.js";
 import { BleWriteProps, IBlePeripheral, BleProtocol, IBleSensor} from "../types.js";
-import { beautifyUUID } from "../utils.js";
+import { beautifyUUID, matches } from "../utils.js";
 
 export class TBleSensor extends EventEmitter implements IBleSensor {
 
@@ -75,7 +75,23 @@ export class TBleSensor extends EventEmitter implements IBleSensor {
         
     }
 
-    isMatching(serviceUUIDs: string[]): boolean {             
+    /**
+     * Checks whether the connected device offers a GATT service
+     *
+     * Prefers the discovered GATT services, while supporting BLE backends that populate only the raw peripheral
+     * service collection
+     */
+    hasService(serviceUUID:string): boolean {
+        const discovered:string[] = this.peripheral?.getDiscoveredServices?.() ?? []
+        const raw:any[] = this.peripheral?.services ?? []
+        const services:string[] = [
+            ...discovered,
+            ...raw.map(s => typeof s === 'string' ? s : s.uuid)
+        ]
+        return services.some(s => matches(s, serviceUUID))
+    }
+
+    isMatching(serviceUUIDs: string[]): boolean {
         const uuids = serviceUUIDs.map( uuid=>beautifyUUID(uuid))
 
         const required = this.getServiceUUids()
