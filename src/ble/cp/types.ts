@@ -5,6 +5,7 @@ export type PowerData = {
     accTorque?: number;
     time: number;
     rpm: number;
+    heartrate?: number;
     raw?: string;
 }
 

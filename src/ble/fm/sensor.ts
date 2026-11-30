@@ -1,7 +1,8 @@
 import { LegacyProfile } from "../../antv2/types.js";
 import { BleProtocol, BleWriteProps, IBlePeripheral  } from "../types.js";
 import { FtmsServiceData, IndoorBikeData, IndoorBikeFeatures } from "./types.js";
-import { FTMS, FTMS_CP, FTMS_STATUS, INDOOR_BIKE_DATA, ROWER_DATA, TREADMILL_DATA } from "../consts.js";
+import { CSP, FTMS, FTMS_CP, FTMS_STATUS, HRS, INDOOR_BIKE_DATA, ROWER_DATA, TREADMILL_DATA } from "../consts.js";
+import { parseHeartRate } from "../characteristics/hr/measurement.js";
 import { TBleSensor } from "../base/sensor.js";
 import { beautifyUUID, bit, matches } from "../utils.js";
 import { IndoorBikeDataFlag, FitnessMachineStatusOpCode, FitnessMachineFeatureFlag, TargetSettingFeatureFlag, OpCode, OpCodeResut as OpCodeResult, ZWIFT_PLAY_UUID } from "./consts.js";
@@ -271,19 +272,7 @@ export default class BleFitnessMachineDevice extends TBleSensor {
             return { ...this.data, raw:'<empty>'};
 
         try {
-            if (data.length === 1) {
-                this.data.heartrate = data.readUInt8(0);
-            }
-            else {
-                const flags = data.readUInt8(0);
-
-                if ( (flags & 0x1) === 0) {
-                    this.data.heartrate = data.readUInt8(1);
-                }
-                else {
-                    this.data.heartrate = data.readUInt16LE(1);
-                }
-            }
+            this.data.heartrate = parseHeartRate(data);
         }
         catch (err:any) {
             if (!this.hrmParseErrorLogged) {
@@ -636,16 +625,8 @@ export default class BleFitnessMachineDevice extends TBleSensor {
         const buffer = data ? Buffer.from(data) : undefined
         try {
 
-            // Prefer discovered GATT services, while supporting BLE backends
-            // that populate only the raw peripheral service collection.
-            const discovered = this.peripheral?.getDiscoveredServices?.() ?? []
-            const rawServices = this.peripheral?.services ?? []
-            const services = [
-                ...discovered,
-                ...rawServices.map(s => typeof s === 'string' ? s : s.uuid)
-            ]
-            let power = services.some(s => matches(s, '1818'))  // Cycling Power
-            let heartrate = services.some(s => matches(s, '180d'))  // Heart Rate
+            let power = this.hasService(CSP)
+            let heartrate = this.hasService(HRS)
             const dataLength = buffer?.length??0
 
             const fitnessMachine = dataLength>=4 ? buffer!.readUInt32LE(0) : 0

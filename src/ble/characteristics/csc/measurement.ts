@@ -6,6 +6,7 @@ import { CrankCadenceCalculator } from "../../crank-cadence.js";
 export type CyclingCadenceAndSpeed = {
     cadence?: number    // rpm
     speed?:number       // m/s
+    heartrate?:number   // bpm, only for sensors that also offer the Heart Rate service
     raw?:string
 }
 

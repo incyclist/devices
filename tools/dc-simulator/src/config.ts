@@ -58,6 +58,12 @@ export const parseConfig = async (file:string) => {
         delete target.ftms
     }
 
+    // optional static services: [{ "uuid", "characteristics": [{ "uuid", "properties", "value" }] }]
+    if (target.services) {
+        props.services = target.services
+        delete target.services
+    }
+
     const emulator= new Emulator({...props,name,uuids})
 
     return {config:target,emulator}

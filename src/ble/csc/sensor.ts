@@ -1,5 +1,6 @@
-import {CSC, CSC_MEASUREMENT,CSC_FEATURE}  from '../consts.js'
-import { beautifyUUID} from '../utils.js';
+import {CSC, CSC_MEASUREMENT,CSC_FEATURE, HR_MEASUREMENT}  from '../consts.js'
+import { beautifyUUID, matches} from '../utils.js';
+import { HeartRateMeasurement, isMeasurementStale } from '../characteristics/hr/measurement.js';
 import { LegacyProfile } from '../../antv2/types.js';
 import { BleProtocol } from '../types.js';
 import { TBleSensor } from '../base/sensor.js';
@@ -14,12 +15,15 @@ export class BleCyclingSpeedCadenceDevice extends TBleSensor implements ISpeedSe
     static readonly protocol:BleProtocol = 'csc'
     static readonly services =  [CSC];
     static readonly characteristics =  [ CSC_MEASUREMENT, CSC_FEATURE];
-    static readonly detectionPriority = 1;
+    // higher than heart rate: devices offering both services are cadence sensors that also deliver heart rate
+    static readonly detectionPriority = 2;
     
     protected data : CyclingCadenceAndSpeed
     protected parsers: Record<string, CharacteristicParser<any>> = {}
     protected featureParser: CscFeatures
     protected measurement:CscMeasurement = new CscMeasurement()
+    protected hrm = new HeartRateMeasurement()
+    protected tsMeasurement: number|undefined
 
     constructor (peripheral, props?) {
         super(peripheral,props)
@@ -31,7 +35,8 @@ export class BleCyclingSpeedCadenceDevice extends TBleSensor implements ISpeedSe
    
 
     protected getRequiredCharacteristics():Array<string> {
-        return [CSC_MEASUREMENT]
+        // a missing heart rate characteristic is only logged, the subscription still succeeds
+        return [CSC_MEASUREMENT, HR_MEASUREMENT]
     }
 
     async getFeatures():Promise<BleCSCFeatures> {
@@ -54,12 +59,18 @@ export class BleCyclingSpeedCadenceDevice extends TBleSensor implements ISpeedSe
         if (!hasData) 
             return false;
 
+        if (matches(characteristic,HR_MEASUREMENT)) {
+            this.onHeartRate(data)
+            return true
+        }
+
         const uuid = beautifyUUID( characteristic)
         const parser = this.parsers[uuid]
         if (!parser) {
             return false;
         }
 
+        this.tsMeasurement = Date.now()
         const parsed =  parser.parse(data)
         this.data = {...this.data,...parsed}
 
@@ -75,8 +86,26 @@ export class BleCyclingSpeedCadenceDevice extends TBleSensor implements ISpeedSe
   
     }
 
+    /**
+     * Emits a record for a heart rate notification: contains the last measurement as well, as every record replaces
+     * the previous one. Speed and cadence are reported as 0 once they are outdated
+     */
+    protected onHeartRate(data:Buffer) {
+        this.data = {...this.data, ...this.hrm.parse(data)}
+        const res = {...this.data}
+
+        const stale = isMeasurementStale(this.tsMeasurement)
+        // an invalid (negative) speed must not be passed on either
+        if (res.speed!==undefined && (stale || res.speed<0)) res.speed = 0
+        if (res.cadence!==undefined && stale) res.cadence = 0
+
+        this.emit('data', res)
+    }
+
     reset() {
         this.data = {}
+        this.tsMeasurement = undefined
+        this.hrm?.reset()
         // guarded: TBleSensor's constructor calls reset() before this class's own field
         // initializers (incl. `measurement`) have run
         this.measurement?.reset()

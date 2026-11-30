@@ -53,6 +53,11 @@ export default class PwrAdapter extends BleAdapter<PowerData,BleCyclingPowerDevi
     }
 
 
+    protected async checkCapabilities():Promise<void> {
+        if (this.addHeartRateCapability())
+            this.emitCapabilitiesChanged()
+    }
+
     mapData(deviceData:PowerData): IncyclistBikeData{
         // update data based on information received from ANT+PWR sensor
         const data = {
@@ -69,6 +74,7 @@ export default class PwrAdapter extends BleAdapter<PowerData,BleCyclingPowerDevi
         data.power = deviceData?.instantaneousPower ??data.power;
         data.pedalRpm = deviceData?.rpm ??data.pedalRpm ;
         data.time = deviceData?.time ??data.time;
+        data.heartrate = deviceData?.heartrate ??data.heartrate;
         data.isPedalling = data.pedalRpm>0 || (data.pedalRpm===undefined && data.power>0);
         return data;
     }
@@ -88,6 +94,9 @@ export default class PwrAdapter extends BleAdapter<PowerData,BleCyclingPowerDevi
 
         if (bikeData.time)
             data.deviceTime = bikeData.time
+
+        if (this.hasCapability(IncyclistCapability.HeartRate))
+            data.heartrate = bikeData.heartrate
 
         this.data = data
         return data;
