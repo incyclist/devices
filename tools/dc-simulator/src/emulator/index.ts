@@ -12,6 +12,10 @@ import { ZwiftPlayService } from './services/zwift-play.js';
 import { CyclingSpeedCadenceService } from './services/csc.js';
 import { addStaticServices } from './services/static.js';
 import { StaticServiceConfig } from './types.js';
+import { TrainerModel, TrainerModelConfig } from './trainer-model.js';
+import { ZwiftTrainerService } from './services/zwift-trainer.js';
+import { TACX_FEC_SERVICE, TacxFecService } from './services/tacx-fec.js';
+import { CyclingPowerWahooCharacteristicExtension } from './characteristics/cycling-power-wahoo-extension-characteristic.js';
 
 const DEFAULT_FREQUENCY = 250;  // 250ms = 4Hz
 
@@ -22,6 +26,7 @@ export interface EmulatorOptions {
   power?: number
   ftms?: Partial<FtmsFeatures>   // FTMS feature flags; omitted flags default to true
   services?: StaticServiceConfig[]  // additional services/characteristics without any behaviour
+  trainer?: TrainerModelConfig  // trainer with virtual shifting: enables the FC82 and Tacx FE-C services
 }
 
 interface DataUpdate  {
@@ -38,6 +43,9 @@ export class Emulator extends EventEmitter {
   ftms: FitnessMachineService;
   play: ZwiftPlayService
   hrs: HeartRateService;
+  trainer: TrainerModel
+  zwiftTrainer: ZwiftTrainerService
+  tacx: TacxFecService
   last_timestamp: number;
   rev_count: number;
   paused: boolean;
@@ -64,7 +72,7 @@ export class Emulator extends EventEmitter {
   constructor(options: EmulatorOptions={}) {
     super();
 
-    const {frequency=DEFAULT_FREQUENCY, uuids=[],power,ftms,services=[]} = options??{}
+    const {frequency=DEFAULT_FREQUENCY, uuids=[],power,ftms,services=[],trainer} = options??{}
     
     this.frequency = frequency
     this.targetPower = power
@@ -76,7 +84,14 @@ export class Emulator extends EventEmitter {
     this.ftms = uuids.includes('1826') ? new FitnessMachineService(ftms) : null;
     this.play = uuids.includes('00000001-19CA-4651-86E5-FA29DCDD09D1') ? new ZwiftPlayService() : null
 
-    const emulated = [this.ftms, this.csp, this.csc, this.hrs, this.play].filter(s => s !== null);
+    this.trainer = trainer ? new TrainerModel(trainer) : null
+    this.zwiftTrainer = this.trainer && uuids.includes('FC82') ? new ZwiftTrainerService('FC82', this.trainer) : null
+    this.tacx = this.trainer && uuids.includes(TACX_FEC_SERVICE) ? new TacxFecService(this.trainer) : null
+    // a Tacx trainer does not offer the Wahoo extension
+    if (this.tacx && this.csp)
+        this.csp.characteristics = this.csp.characteristics.filter(c => !(c instanceof CyclingPowerWahooCharacteristicExtension))
+
+    const emulated = [this.ftms, this.csp, this.csc, this.hrs, this.play, this.zwiftTrainer, this.tacx].filter(s => s !== null);
     this.services = addStaticServices(emulated, services)
 
     this.last_timestamp = 0;
@@ -138,6 +153,13 @@ export class Emulator extends EventEmitter {
   update(DataUpdate: DataUpdate) {
     const t = Date.now()-this.last_timestamp;
 
+
+    // power and speed of a simulated trainer follow from cadence, gear and resistance
+    if (this.trainer) {
+      const cadence = DataUpdate.cadence ?? this.cadence
+      DataUpdate = {...DataUpdate, power: this.trainer.power(cadence), speed: this.trainer.speed(cadence)}
+      console.log('# trainer', this.trainer.describe(cadence))
+    }
 
     if ('cadence' in DataUpdate) this.cadence = DataUpdate.cadence;
 
@@ -222,6 +244,13 @@ export class Emulator extends EventEmitter {
 
     this.hrs?.heartRateMeasurement.update({
         heart_rate: this.heartrate
+    })
+
+    this.zwiftTrainer?.measurement.setRidingData(this.power, this.cadence, this.speed)
+    this.tacx?.data.update({
+        power: this.power,
+        cadence: this.cadence,
+        speed: this.speed
     })
 
     if (this.playActive) {
