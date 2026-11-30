@@ -10,6 +10,8 @@ import { FtmsFeatures } from './characteristics/fitness-machine-feature-characte
 import { HeartRateService } from './services/hrs.js';
 import { ZwiftPlayService } from './services/zwift-play.js';
 import { CyclingSpeedCadenceService } from './services/csc.js';
+import { addStaticServices } from './services/static.js';
+import { StaticServiceConfig } from './types.js';
 
 const DEFAULT_FREQUENCY = 250;  // 250ms = 4Hz
 
@@ -19,6 +21,7 @@ export interface EmulatorOptions {
   uuids?: string[]
   power?: number
   ftms?: Partial<FtmsFeatures>   // FTMS feature flags; omitted flags default to true
+  services?: StaticServiceConfig[]  // additional services/characteristics without any behaviour
 }
 
 interface DataUpdate  {
@@ -40,6 +43,9 @@ export class Emulator extends EventEmitter {
   paused: boolean;
 
   targetPower: number
+  protected services: Service[]
+  protected crank_revolutions_frac = 0
+  public crank_event_time = 0
   protected playActive: boolean
 
   public power = 0;
@@ -58,7 +64,7 @@ export class Emulator extends EventEmitter {
   constructor(options: EmulatorOptions={}) {
     super();
 
-    const {frequency=DEFAULT_FREQUENCY, uuids=[],power,ftms} = options??{}
+    const {frequency=DEFAULT_FREQUENCY, uuids=[],power,ftms,services=[]} = options??{}
     
     this.frequency = frequency
     this.targetPower = power
@@ -69,6 +75,9 @@ export class Emulator extends EventEmitter {
     this.csc = uuids.includes('1816') ? new CyclingSpeedCadenceService() : null;
     this.ftms = uuids.includes('1826') ? new FitnessMachineService(ftms) : null;
     this.play = uuids.includes('00000001-19CA-4651-86E5-FA29DCDD09D1') ? new ZwiftPlayService() : null
+
+    const emulated = [this.ftms, this.csp, this.csc, this.hrs, this.play].filter(s => s !== null);
+    this.services = addStaticServices(emulated, services)
 
     this.last_timestamp = 0;
     this.rev_count = 0;
@@ -82,9 +91,8 @@ export class Emulator extends EventEmitter {
 
 
   getServices():Service[] {
-    const services = [this.ftms, this.csp, this.csc, this.hrs, this.play].filter(s => s !== null);
-    console.log('Emulator services',services.map(s=>s.constructor?.name))
-    return services
+    console.log('Emulator services',this.services.map(s=>`${s.constructor?.name}:${s.uuid}`))
+    return this.services
   }
 
   start() {
@@ -134,7 +142,7 @@ export class Emulator extends EventEmitter {
     if ('cadence' in DataUpdate) this.cadence = DataUpdate.cadence;
 
     if (this.cadence>0)
-        this.rev_count += Math.round(this.cadence/60*t/1000)
+        this.updateCrankRevolutions(t)
 
     if ('power' in DataUpdate && this.mode!=='ERG') {
         this.power = this.targetPower??DataUpdate.power;
@@ -174,11 +182,23 @@ export class Emulator extends EventEmitter {
 
   }
 
+  // counts completed crank revolutions; the event time (in 1/1024s) is the time of the last completed one,
+  // which is what a client needs to calculate the cadence
+  protected updateCrankRevolutions(t: number) {
+    this.crank_revolutions_frac += this.cadence/60*t/1000
+    const completed = Math.floor(this.crank_revolutions_frac)
+
+    this.rev_count += completed
+    this.crank_revolutions_frac -= completed
+    this.crank_event_time = (this.crank_event_time + completed*60/this.cadence*1024) % 65536
+  }
+
   updateServices()  {
     this.csp?.cyclingPowerMeasurement.update({
         watts: this.power,
         heartrate:this.heartrate,
-        rev_count: this.rev_count
+        rev_count: this.rev_count,
+        cad_time: Math.round(this.crank_event_time) % 65536
     })
 
     if (this.csc) {
