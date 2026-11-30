@@ -38,6 +38,7 @@ export class DirectConnectPeripheral implements IBlePeripheral {
     protected subscribed: Array<string> = [] 
     protected onDisconnectHandler: ()=>void;
     protected discoveredServiceUUIds: Array<string>
+    protected knownCharacteristics = new Set<string>()
     public id:number
 
     constructor( protected announcement:MulticastDnsAnnouncement) { 
@@ -61,9 +62,13 @@ export class DirectConnectPeripheral implements IBlePeripheral {
         return this.announcement?.serviceUUIDs.map(s=>beautifyUUID(s))
     }
 
-    getDiscoveredServices():string[] { 
+    getDiscoveredServices():string[] {
         return this.discoveredServiceUUIds
 
+    }
+
+    getKnownCharacteristics():string[] {
+        return Array.from(this.knownCharacteristics)
     }
 
     async connect(): Promise<boolean> {
@@ -194,6 +199,7 @@ export class DirectConnectPeripheral implements IBlePeripheral {
             const characteristics = res.body.characteristicDefinitions.map(cd => `${beautifyUUID(cd.characteristicUUID)}:${cd.properties.join('/')}`)
 
             this.logEvent({message:'DiscoverCharacteritics response',path:this.getPath(), rc,service,characteristics , raw:response.toString('hex') })
+            res.body.characteristicDefinitions.forEach(cd => this.knownCharacteristics.add(beautifyUUID(cd.characteristicUUID)))
 
             return res.body.characteristicDefinitions.map(c => ({uuid:c.characteristicUUID, properties:c.properties}))
         }

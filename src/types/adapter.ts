@@ -75,6 +75,8 @@ export interface IAdapter extends EventEmitter, ITrainer, ISensor{
     getID(): string
     getUniqueName(): string
     supportsVirtualShifting(): boolean
+    /** virtual shifting is supported, but must not be enabled unless the user selects it */
+    requiresVirtualShiftingOptIn?(): boolean
 
     // @deprecate 
     getDisplayName(): string 

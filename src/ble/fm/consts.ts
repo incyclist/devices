@@ -103,3 +103,9 @@ export const TargetSettingFeatureFlag = {
 };
 
 export const ZWIFT_PLAY_UUID = '0000000119ca465186e5fa29dcdd09d1'
+
+// some trainers (e.g. Tacx Neo) offer the Zwift protocol under this service instead of ZWIFT_PLAY_UUID
+export const ZWIFT_FC82_UUID = 'fc82'
+
+// characteristic of the Zwift protocol that receives the commands
+export const ZWIFT_SYNC_RX_UUID = '00000003-19ca-4651-86e5-fa29dcdd09d1'

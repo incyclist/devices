@@ -111,7 +111,8 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
                     { key:'SmartTrainer', display: 'SmartTreiner (beta)' }
                 ]            
 
-                virtshift = {key:'virtshift', name: 'Virtual Shifting', description: 'Enable virtual shifting', type: CyclingModeProperyType.SingleSelect, options, default: 'Mixed'}
+                const defaultOption = this.adapter?.requiresVirtualShiftingOptIn?.() ? 'Disabled' : 'Mixed'
+                virtshift = {key:'virtshift', name: 'Virtual Shifting', description: 'Enable virtual shifting', type: CyclingModeProperyType.SingleSelect, options, default: defaultOption}
                 config.properties.push( virtshift )
             }
            
