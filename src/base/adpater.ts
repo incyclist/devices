@@ -59,10 +59,6 @@ export default class IncyclistDevice<P extends DeviceProperties>
         return false
     }
 
-    requiresVirtualShiftingOptIn(): boolean {
-        return false
-    }
-
     getLogger(): EventLogger { return this.logger}
 
     isDebugEnabled() {

@@ -72,14 +72,6 @@ export default class BleFmAdapter extends BleAdapter<IndoorBikeData,BleFitnessMa
         return (this.device?.supportsVirtualShifting()??false) || this.supportsVirtualShiftingViaFC82()
     }
 
-    /**
-     * Support that is only offered via the FC82 service is not yet verified on enough trainers,
-     * so the user has to select it explicitly
-     */
-    requiresVirtualShiftingOptIn(): boolean {
-        return this.supportsVirtualShifting() && !this.device?.supportsVirtualShifting()
-    }
-
     protected supportsVirtualShiftingViaFC82(): boolean {
         if (!this.getFeatureToggle().has('VirtualShiftingFC82'))
             return false
