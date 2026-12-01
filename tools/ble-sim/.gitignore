@@ -1,0 +1,4 @@
+__pycache__/
+# HCI captures contain device addresses
+*.snoop
+*.btsnoop
