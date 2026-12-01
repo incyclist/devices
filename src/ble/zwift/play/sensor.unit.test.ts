@@ -548,6 +548,22 @@ describe('BleZwiftPlaySensor', () => {
             expect(logs(sensor,'controller info')).toEqual([expect.objectContaining({name:'Zwift Ride', reportedType:8, serialPrefix:'08', hwVersion:'B.0'})])
         })
 
+        test('requestSide() connects, asks and returns the reported side', async () => {
+            const sensor = createSensor()
+            sensor.startSensor = jest.fn().mockResolvedValue(true)
+            sensor.subscribe = jest.fn().mockResolvedValue(true)
+            sensor.pair = jest.fn( async ()=>{ sensor.onResponse(rideOn); sensor.onResponse(reply); return true })
+
+            await expect(sensor.requestSide()).resolves.toBe('left')
+        })
+
+        test('requestSide() returns nothing if the controller cannot be reached', async () => {
+            const sensor = createSensor()
+            sensor.startSensor = jest.fn().mockResolvedValue(false)
+
+            await expect(sensor.requestSide()).resolves.toBeUndefined()
+        })
+
         test('a failing request is only logged', async () => {
             const sensor = createSensor()
             sensor.write = jest.fn().mockRejectedValue(new Error('not connected'))

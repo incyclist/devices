@@ -108,6 +108,10 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
     }
 
 
+    protected cancelPeripheralWait(ble:IBleInterface<any>):void {
+        ble.cancelWait?.(this.settings)
+    }
+
     async close():Promise<boolean> { 
         return true
     
@@ -361,7 +365,7 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
             // waitForPeripheral() underneath (startSensor() has no way to see it) - without this,
             // stop() can be left awaiting that wait's own, much longer, timeout (interfaces that
             // support it settle this immediately; others are unaffected, same as pauseDiscovery())
-            onCancel: ()=>{ ble.cancelWait?.(this.settings) }
+            onCancel: ()=>{ this.cancelPeripheralWait(ble) }
         })
 
         this.startPromise = this.runStartTask(ble)

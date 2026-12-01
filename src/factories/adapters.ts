@@ -21,6 +21,18 @@ export default class AdapterFactory {
         BleAdapterFactory.getInstance('wifi').instances =[]
     }
 
+    /**
+     * Forgets an adapter, e.g. because its device turned out to be a part of another one
+     */
+    static remove( adapter:IncyclistDeviceAdapter):void {
+        const idx = AdapterFactory.adapters.indexOf(adapter)
+        if (idx!==-1)
+            AdapterFactory.adapters.splice(idx,1);
+
+        ['ble','wifi'].forEach( transport => 
+            BleAdapterFactory.getInstance(transport).removeInstance({adapter: adapter as any}))
+    }
+
     static create( settings:DeviceSettings, props?:DeviceProperties) {
         const adapters = AdapterFactory.adapters
 

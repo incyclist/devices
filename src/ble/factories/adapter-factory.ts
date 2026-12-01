@@ -76,10 +76,10 @@ export class BleAdapterFactory<T extends TBleSensor> implements TBleAdapterFacto
             idx =  this.instances.findIndex( a=>a.isEqual(query.settings))
         }
         else if (query.adapter) {
-            idx =  this.instances.findIndex( a=>a.isEqual(query.adapter.getSettings()))
+            idx =  this.instances.indexOf(query.adapter)
         }
         if (idx!==-1) 
-            this.instances.splice(idx)
+            this.instances.splice(idx,1)
     }
 
     find(settings?:BleDeviceSettings) {

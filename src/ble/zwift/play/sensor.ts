@@ -3,7 +3,8 @@ import { LegacyProfile } from "../../../antv2/types.js";
 import { ClickKeyPadStatus, DeviceDataEnvelope, DeviceInformationContent, DeviceSettings, DeviceSettingsSubContent, HubCommand, HubRequest, HubRidingData, Idle, PhysicalParam, PlayButtonStatus, RideKeyPadStatus, SimulationParam, TrainerResponse } from "../../../proto/zwift_hub.js";
 import { TBleSensor } from "../../base/sensor.js";
 import { sleep } from "../../../utils/utils.js";
-import { BleProtocol, IBlePeripheral  } from "../../types.js";
+import { BleProtocol, BleTwinSide, IBlePeripheral  } from "../../types.js";
+import { getSideFromDeviceInfo } from "./twin.js";
 import { beautifyUUID, fullUUID  } from "../../utils.js";
 import { EventEmitter } from "node:events";
 import { BindingsFactory } from "../../../bindings/index.js";
@@ -244,6 +245,16 @@ export class BleZwiftPlaySensor extends TBleSensor {
         }
 
         return true
+    }
+
+    /**
+     * Connects, asks the controller for its device information and returns the side it reports. Used to identify the
+     * halves of a twin controller where the announcement does not tell it. The caller has to stop the sensor
+     */
+    async requestSide():Promise<BleTwinSide|undefined> {
+        const info = new Promise<DeviceInformationContent>( done => this.once('hub-device-info', done))
+        const ready = await this.startSensor() && await this.subscribe() && await this.pair()
+        return ready ? getSideFromDeviceInfo(await info) : undefined
     }
 
     async requestDataUpdate( dataId:number) {
