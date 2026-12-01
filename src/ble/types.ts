@@ -80,6 +80,8 @@ export interface BlePeripheralAnnouncement extends PeripheralAnnouncement {
     manufacturerData?: Buffer;
     serviceData?: Array<ServiceData>
     peripheral: BleRawPeripheral
+    /** side reported by a half of a twin controller, where the announcement does not tell it */
+    side?: BleTwinSide
 }
 
 export interface BlePeripheralInfo {
@@ -114,6 +116,13 @@ export interface BleDeviceIdentifier {
     name?: string;
 }
 
+export type BleTwinSide = 'left'|'right'
+
+export interface BleTwinHalf {
+    address: string
+    id?: string
+}
+
 export interface BleDeviceSettings extends DeviceSettings {
     id?: string;
     protocol: BleProtocol;
@@ -121,6 +130,10 @@ export interface BleDeviceSettings extends DeviceSettings {
     address?: string;    
     name?: string;
     services?: string
+    /** set for one half of a controller with two halves */
+    side?: BleTwinSide
+    /** set once both halves of a controller are known to belong together */
+    halves?: Partial<Record<BleTwinSide,BleTwinHalf>>
 }
 
 

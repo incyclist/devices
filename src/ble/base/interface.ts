@@ -1,7 +1,7 @@
 import { EventEmitter }from "node:events";
 import { DeviceSettings, InterfaceProps } from "../../types/index.js";
 import { EventLogger } from "gd-eventlog";
-import { BleBinding,  BleDeviceSettings,  BleInterfaceState,  BlePeripheralAnnouncement, BleRawPeripheral, BleScanProps,  IBlePeripheral  } from "../types.js";
+import { BleBinding,  BleDeviceSettings,  BleInterfaceState,  BlePeripheralAnnouncement, BleRawPeripheral, BleScanProps,  BleTwinSide, IBlePeripheral  } from "../types.js";
 import { IBleInterface } from '../../ble/types.js';
 import { InteruptableTask, TaskState } from "../../utils/task.js";
 import { BlePeripheral } from "./peripheral.js";
@@ -14,9 +14,16 @@ import { CSP } from "../consts.js";
 import { BKOOL_SERVICE, isBkoolDeviceName } from "../bkool/consts.js";
 import { ZWIFT_FC82_UUID } from "../fm/consts.js";
 import { useFeatureToggle } from "../../features/index.js";
+import { getSideFromManufacturerData, getSideOfAddress, isZwiftTwinModel } from "../zwift/play/twin.js";
+import { sleep } from "../../utils/utils.js";
 
 const BLE_EXPIRATION_TIMEOUT = 10*1000*60 // 10min
 const DEFAULT_PAUSE_REASON = 'app-background'
+// how long a twin controller gets to report its side before it is listed without one
+const TWIN_SIDE_TIMEOUT = 8000
+// when a controller which has not reported its side is asked once more
+const TWIN_SIDE_REPEAT_DELAY = 30000
+
 // how long waitForPeripheral() scans on its own while the background scan is paused
 const TEMPORARY_SCAN_TIMEOUT = 30*1000
 const BLE_DEFAULT_CONNECT_TIMEOUT = 30*1000; // 30s
@@ -61,6 +68,10 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     protected unsupported: BlePeripheralAnnouncement[] = []
     protected expectedServices: string[] = ['180d','1818','1826','6e40fec1']
     protected matching: string[] = []
+    // sides controllers have reported in this session, by address (undefined: asked, but no side reported)
+    protected requestedSides = new Map<string,BleTwinSide|undefined>()
+    // controllers which have been asked a second time, or are going to be
+    protected repeatedSideRequests = new Map<string,ReturnType<typeof setTimeout>>()
 
     /**
      * Desired state for the self-restarting peripheral scan. Deliberately not cleared by
@@ -277,6 +288,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
                 this.logEvent({message:'disconnect request'});
     
             this.emit('disconnect-request')
+            this.cancelSideRepeats()
             // stop peripheral discovery
             await this.stopPeripheralScan()
     
@@ -578,13 +590,126 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         if (isZwiftFC82Controller && service.serviceUUIDs.some(  uuid=> matches(uuid,'FC82'))) {
             const protocol = 'zwift-play'
             const {id,name,address} = getPeripheralInfo(peripheral)
-            return {interface:BleInterface.INTERFACE_NAME, protocol, id,name,address}
+            return this.addTwinSide({interface:BleInterface.INTERFACE_NAME, protocol, id,name,address}, service)
         }
 
         const protocol = this.getAdapterFactory().getProtocol(service.serviceUUIDs)
         const {id,name,address} = getPeripheralInfo(peripheral)
         
-        return {interface:BleInterface.INTERFACE_NAME, protocol, id,name,address}
+        return this.addTwinSide({interface:BleInterface.INTERFACE_NAME, protocol, id,name,address}, service)
+    }
+
+    protected addTwinSide(settings:BleDeviceSettings, service:BlePeripheralAnnouncement):BleDeviceSettings {
+        if (settings.protocol!=='zwift-play' || !isZwiftTwinModel(service.name))
+            return settings
+
+        const side = getSideFromManufacturerData(service.manufacturerData) ?? service.side
+        return side ? {...settings, side} : settings
+    }
+
+    // The halves of a twin controller are listed with their side. Where the announcement does not tell it, the
+    // controller is asked before it gets listed
+    protected announce(announcement:BlePeripheralAnnouncement):void {
+        if (!isZwiftTwinModel(announcement.name) || announcement.manufacturerData?.length) {
+            this.addService(announcement)
+            return
+        }
+
+        const address = getAnnouncedAddress(announcement)
+        const known = this.getSavedSide(address) 
+        if (known || this.requestedSides.has(address)) {
+            announcement.side = known ?? this.requestedSides.get(address)
+            this.addService(announcement)
+            return
+        }
+
+        this.identifySide(announcement)
+    }
+
+    // a side which is part of the settings of a known device does not need to be requested again
+    protected getSavedSide(address:string):BleTwinSide|undefined {
+        const adapters = this.getAdapterFactory().getAllInstances?.() ?? []
+        for (const adapter of adapters) {
+            const side = getSideOfAddress(adapter.getSettings(), address)
+            if (side)
+                return side
+        }
+    }
+
+    protected identifySide(announcement:BlePeripheralAnnouncement):void {
+        if (this.isCompleting(announcement))
+            return
+        this.addCompleting(announcement)
+
+        this.requestSide(announcement)
+            .then( side=> {
+                announcement.side = side
+                this.requestedSides.set(getAnnouncedAddress(announcement), side)
+                this.removeCompleting(announcement)
+                this.addService(announcement)
+                if (!side)
+                    this.scheduleSideRepeat(announcement)
+            })
+            .catch( err=> { this.logError(err,'identifySide') })
+    }
+
+    // a request can remain unanswered, so a controller is asked once more later on
+    protected scheduleSideRepeat(announcement:BlePeripheralAnnouncement):void {
+        const address = getAnnouncedAddress(announcement)
+        if (this.repeatedSideRequests.has(address))
+            return
+
+        const timer = setTimeout( ()=> { this.repeatSideRequest(announcement) }, TWIN_SIDE_REPEAT_DELAY)
+        this.repeatedSideRequests.set(address, timer)
+    }
+
+    protected repeatSideRequest(announcement:BlePeripheralAnnouncement):void {
+        // asking would close the connection of a controller which is in use, and a connected one reports its side itself
+        const id = announcement.peripheral?.id
+        if (!this.isConnected() || this.connectedPeripherals.some( p=> p.id===id))
+            return
+
+        // the controller must not be connected by anyone else while it is asked
+        const listed = this.services.findIndex( s=> this.isSameDevice(s.service,announcement))
+        if (listed!==-1) {
+            this.services.splice(listed,1)
+            const name = this.matching.indexOf(announcement.name)
+            if (name!==-1)
+                this.matching.splice(name,1)
+        }
+        this.emitted = this.emitted.filter( s=> !this.isSameDevice(s,announcement))
+        this.identifySide(announcement)
+    }
+
+    // the controllers whose repeat has not happened yet are asked again when they are announced again
+    protected cancelSideRepeats():void {
+        this.repeatedSideRequests.forEach( (timer,address) => {
+            clearTimeout(timer)
+            if (this.requestedSides.get(address)===undefined)
+                this.requestedSides.delete(address)
+        })
+        this.repeatedSideRequests.clear()
+    }
+
+    protected async requestSide(announcement:BlePeripheralAnnouncement):Promise<BleTwinSide|undefined> {
+        const {name} = announcement
+        const address = getAnnouncedAddress(announcement)
+        let sensor:any
+
+        try {
+            const Sensor = this.getAdapterFactory().getAdapterInfo('zwift-play').Sensor as any
+            sensor = new Sensor(this.createPeripheral(announcement), {logger:this.logger})
+
+            const side = await Promise.race([sensor.requestSide(), sleep(TWIN_SIDE_TIMEOUT).then( ()=>undefined)])
+            this.logEvent({message:'controller side requested', name, address, side:side??'unknown'})
+            return side
+        }
+        catch(err) {
+            this.logEvent({message:'controller side request failed', name, address, reason:err.message})
+        }
+        finally {
+            await sensor?.stopSensor().catch( ()=>{} )
+        }
     }
 
 
@@ -772,7 +897,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
             return
         }
 
-        this.addService(announcement)
+        this.announce(announcement)
     }
 
     protected checkForBkoolEnhancement(announcement:BlePeripheralAnnouncement):boolean {
@@ -805,7 +930,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         this.updateWithServices(announcement)
         .then( ()=>{
             if (this.isSupportedPeripheral(announcement))
-                this.addService(announcement)
+                this.announce(announcement)
 
         })
 
@@ -944,22 +1069,33 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     }
 
     protected alreadyEmitted(service:BlePeripheralAnnouncement):boolean {
-        return this.emitted.find(s => s.name === service.name || s.peripheral.address===service.peripheral.address ) !== undefined
+        return this.emitted.some(s => this.isSameDevice(s,service) || s.peripheral.address===service.peripheral.address )
     }
 
 
     protected buildDeviceSettings(matching:string[]=[]) {
 
+        const used:BlePeripheralAnnouncement[] = []
+
         return matching.map( (name)=> {
-            const announcement = this.services.find(s=>s.service.name===name)
+            const candidates = this.services.filter(s=>s.service.name===name)
+            // different devices can share a name (see isSameDevice), each occurrence then stands for another one
+            const announcement = candidates.find( c=> !used.some( u=> this.isSameDevice(u,c.service))) ?? candidates[0]
+            used.push(announcement.service)
             return this.createDeviceSetting(announcement.service)
         })
+    }
+
+    // Names are not unique (e.g. the two pods of a Zwift Click v2, or two trainers of the same model), so the address
+    // counts too: devices must not hide each other. A device which changes its address is seen as a new one
+    protected isSameDevice(a:BlePeripheralAnnouncement, b:BlePeripheralAnnouncement):boolean {
+        return a.name===b.name && getAnnouncedAddress(a)===getAnnouncedAddress(b)
     }
 
 
     protected addCompleting(service:BlePeripheralAnnouncement):void { 
 
-        const existing = this.incompleteServices.find(s => s.name === service.name)
+        const existing = this.incompleteServices.find(s => this.isSameDevice(s,service))
         if (existing)  {
             const idx = this.incompleteServices.indexOf(existing)
             this.incompleteServices[idx]= service
@@ -971,7 +1107,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
 
     protected addUnsupported(service:BlePeripheralAnnouncement):void {
 
-        const existing = this.unsupported.find(s => s.name === service.name)
+        const existing = this.unsupported.find(s => this.isSameDevice(s,service))
         if (existing)  {
             const idx = this.unsupported.indexOf(existing)
             this.unsupported[idx]= service  
@@ -982,10 +1118,10 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     }
 
     protected isKnownUnsupported(service:BlePeripheralAnnouncement):boolean {
-        return this.unsupported.find(s => s.name === service.name) !== undefined
+        return this.unsupported.some(s => this.isSameDevice(s,service))
     }
     protected removeCompleting(service:BlePeripheralAnnouncement):void { 
-        const existingIdx = this.incompleteServices.findIndex(s => s.name === service.name)
+        const existingIdx = this.incompleteServices.findIndex(s => this.isSameDevice(s,service))
         if (existingIdx !== -1) { 
             this.incompleteServices.splice(existingIdx,1)            
         }
@@ -993,7 +1129,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
 
 
     protected isCompleting(service:BlePeripheralAnnouncement):boolean {
-        return this.incompleteServices.find(s => s.name === service.name) !== undefined
+        return this.incompleteServices.some(s => this.isSameDevice(s,service))
     }
 
 
@@ -1036,20 +1172,15 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         const found = service.serviceUUIDs.map(parseUUID)
         const expected = this.expectedServices.map(parseUUID)
 
-        if (service.name.startsWith('Zwift')) {
-            // Both Click v2 pucks advertise as "Zwift Click". The left one also reports the right one's
-            // buttons, so only the left one is used (devices are matched by name, so the first one found would win)
-            if (isZwiftClickV2Right(service.manufacturerData)) {
-                this.logEvent({message:'Zwift Click v2 right side ignored', address:service.peripheral?.address})
-                return false
-            }
+        if (service.name.startsWith('Zwift'))
             return true
-        }
 
         const supported = found.filter( uuid => expected.includes(uuid) )??[]
 
         if (!supported.length) {
-            this.logEvent({message:'peripheral not supported', name:service.name, uuids:service.serviceUUIDs})
+            // logged once per name: devices which change their address would fill the log otherwise
+            if (!this.unsupported.some(s => s.name===service.name))
+                this.logEvent({message:'peripheral not supported', name:service.name, uuids:service.serviceUUIDs})
             this.addUnsupported(service)
         }
 
@@ -1058,7 +1189,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     }
 
     protected find(service:BlePeripheralAnnouncement) {
-        return  this.services.find( a=> a.service.name===service.name && a.service?.peripheral?.address  && this.isAnnouncementValid(a) )
+        return  this.services.find( a=> this.isSameDevice(a.service,service) && a.service?.peripheral?.address  && this.isAnnouncementValid(a) )
     }
     protected getAll() {
         return this.services.filter( a=> this.isAnnouncementValid(a) )
@@ -1262,6 +1393,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
             await this.discoverTask.stop()
         }
 
+        this.cancelSideRepeats()
         this.removeAllListeners()
         this.internalEvents.removeAllListeners()
 
@@ -1287,6 +1419,6 @@ export class BleInterfaceFactory extends InterfaceFactory{
     }
 }
 
-// Zwift manufacturer data: company id 0x094A (little endian) followed by the device type, 0x0A = Click v2 right side
-const isZwiftClickV2Right = (manufacturerData?:Buffer):boolean =>
-    manufacturerData?.length>=3 && manufacturerData[0]===0x4a && manufacturerData[1]===0x09 && manufacturerData[2]===0x0a
+// not every binding provides an address, the id identifies the device then
+const getAnnouncedAddress = (announcement:BlePeripheralAnnouncement):string =>
+    announcement.peripheral?.address || announcement.peripheral?.id

@@ -568,8 +568,8 @@ describe('BleInterface', () => {
 
         const clickV2 = (type:number) => ({id:'c'+type, address:'c'+type, advertisement:{localName:'Zwift Click', serviceUuids:['fc82'], manufacturerData:Buffer.from([0x4a,0x09,type,0x41,0xdb])}})
 
-        test('Zwift Click v2: only the left side is used, it also reports the right side buttons', () => {
-            expect(i.isSupportedPeripheral(i.buildAnnouncement(clickV2(0x0a)))).toBe(false)
+        test('both halves of a Zwift Click v2 are supported', () => {
+            expect(i.isSupportedPeripheral(i.buildAnnouncement(clickV2(0x0a)))).toBe(true)
             expect(i.isSupportedPeripheral(i.buildAnnouncement(clickV2(0x0b)))).toBe(true)
         })
 
@@ -577,6 +577,301 @@ describe('BleInterface', () => {
             expect(i.isSupportedPeripheral(i.buildAnnouncement(clickV2(0x09)))).toBe(true)
         })
     })
+    describe('requestSide', () => {
+        let i:any
+        const announcement = {name:'Zwift Click', peripheral:{id:'1', address:'a1'}, advertisement:{}, serviceUUIDs:['fc82']}
+        const sensor = {requestSide:jest.fn(), stopSensor:jest.fn().mockResolvedValue(true)}
+
+        beforeEach( ()=>{
+            i = BleInterface.getInstance({logger: logger as EventLogger})
+            i.logEvent = jest.fn()
+            sensor.stopSensor.mockResolvedValue(true)
+            i.getAdapterFactory = jest.fn().mockReturnValue({getAdapterInfo:()=>({Sensor:function() { return sensor }})})
+        })
+        afterEach( ()=>{
+            jest.useRealTimers()
+            jest.clearAllMocks();
+            (BleInterface as any)._instance = undefined
+        })
+
+        test('returns the reported side and stops the sensor', async () => {
+            sensor.requestSide.mockResolvedValue('left')
+            await expect(i.requestSide(announcement)).resolves.toBe('left')
+            expect(sensor.stopSensor).toHaveBeenCalled()
+        })
+
+        test('gives up after a while', async () => {
+            jest.useFakeTimers()
+            sensor.requestSide.mockReturnValue(new Promise( ()=>{}))
+
+            const result = i.requestSide(announcement)
+            await jest.advanceTimersByTimeAsync(8000)
+
+            await expect(result).resolves.toBeUndefined()
+            expect(sensor.stopSensor).toHaveBeenCalled()
+        })
+
+        test('a failure results in an unknown side', async () => {
+            sensor.requestSide.mockRejectedValue(new Error('no connection'))
+            await expect(i.requestSide(announcement)).resolves.toBeUndefined()
+            expect(sensor.stopSensor).toHaveBeenCalled()
+        })
+    })
+
+    describe('devices sharing a name', () => {
+        let i:any
+        let found:any[]
+
+        // a pod without manufacturer data, as older desktop apps announce it
+        const pod = (id:string, props:{name?:string, services?:string[], manufacturerData?:Buffer}={}) => {
+            const {name='Zwift Click', services=['1800','fc82'], manufacturerData} = props
+            return {id, address:`address-${id}`, advertisement:{localName:name, serviceUuids:services, manufacturerData}}
+        }
+        const announce = async (peripheral:any) => {
+            i.onPeripheralFound(peripheral)
+            await resolveNextTick()
+        }
+        const addresses = (list:any[]) => list.map( d=>d.address)
+
+        beforeEach( ()=>{
+            i = BleInterface.getInstance({logger: logger as EventLogger})
+            i.expectedServices = []
+            i.services = []
+            i.emitted = []
+            i.matching = []
+            i.incompleteServices = []
+            i.unsupported = []
+            i.isConnected = jest.fn().mockReturnValue(true)
+            i.isDiscovering = jest.fn().mockReturnValue(true)
+            i.logEvent = jest.fn()
+            i.requestedSides = new Map()
+            i.requestSide = jest.fn().mockResolvedValue(undefined)
+            found = []
+            i.on('device', (d:any)=> found.push(d))
+        })
+        afterEach( ()=>{
+            i.removeAllListeners('device');
+            (BleInterface as any)._instance = undefined
+        })
+
+        test.each([['left','right'],['right','left']])('without manufacturer data both are listed (%s first)', async (first, second) => {
+            await announce(pod(first))
+            await announce(pod(second))
+
+            expect(addresses(found)).toEqual([`address-${first}`,`address-${second}`])
+            expect(addresses(i.buildDeviceSettings(i.matching))).toEqual([`address-${first}`,`address-${second}`])
+        })
+
+        test('each one can be re-created from its saved settings', async () => {
+            await announce(pod('left'))
+            await announce(pod('right'))
+
+            for (const settings of found) {
+                expect(i.createPeripheralFromSettings(settings).getInfo().address).toBe(settings.address)
+            }
+        })
+
+        test('repeated announcements do not add entries', async () => {
+            await announce(pod('left'))
+            await announce(pod('right'))
+            await announce(pod('left'))
+            await announce(pod('right'))
+
+            expect(found).toHaveLength(2)
+            expect(i.services).toHaveLength(2)
+        })
+
+        test('cached devices are all emitted again on the next scan', async () => {
+            await announce(pod('left'))
+            await announce(pod('right'))
+            found.length = 0
+            i.emitted = []
+
+            i.emitCachedDevices()
+
+            expect(addresses(found)).toEqual(['address-left','address-right'])
+        })
+
+        test('while the services of one are being discovered, the other one is not skipped', async () => {
+            i.updateWithServices = jest.fn( (announcement:any)=> {
+                i.addCompleting(announcement)
+                return new Promise( ()=>{})
+            })
+
+            // announcing only FC82 requires a service discovery first
+            announce(pod('left', {services:['fc82']}))
+            announce(pod('right', {services:['fc82']}))
+            announce(pod('left', {services:['fc82']}))
+
+            expect(i.updateWithServices).toHaveBeenCalledTimes(2)
+        })
+
+        test('with manufacturer data both halves of a Click v2 are listed with their side, without asking them', async () => {
+            await announce(pod('right', {manufacturerData:Buffer.from([0x4a,0x09,0x0a])}))
+            await announce(pod('left', {manufacturerData:Buffer.from([0x4a,0x09,0x0b])}))
+
+            expect(found.map( d=>[d.address,d.side])).toEqual([['address-right','right'],['address-left','left']])
+            expect(i.requestSide).not.toHaveBeenCalled()
+        })
+
+        test('a first generation Click is neither asked nor given a side', async () => {
+            await announce(pod('one', {manufacturerData:Buffer.from([0x4a,0x09,0x09])}))
+
+            expect(found[0].side).toBeUndefined()
+            expect(i.requestSide).not.toHaveBeenCalled()
+        })
+
+        describe('an unanswered side request', () => {
+            beforeEach( ()=>{ 
+                jest.useFakeTimers() 
+                i.repeatedSideRequests = new Map()
+                i.connectedPeripherals = []
+                i.requestSide = jest.fn().mockResolvedValueOnce(undefined).mockResolvedValue('right')
+            })
+            afterEach( ()=>{ i.cancelSideRepeats(); jest.useRealTimers() })
+
+            const announceAndWait = async (ms:number) => {
+                i.onPeripheralFound(pod('one'))
+                await jest.advanceTimersByTimeAsync(ms)
+            }
+
+            test('is repeated once later, and the controller is announced with its side', async () => {
+                await announceAndWait(29000)
+                expect(found.map( d=>d.side)).toEqual([undefined])
+
+                await jest.advanceTimersByTimeAsync(2000)
+
+                expect(found.map( d=>d.side)).toEqual([undefined,'right'])
+                expect(i.services).toHaveLength(1)
+                expect(i.matching).toEqual(['Zwift Click'])
+            })
+
+            test('is not repeated a second time', async () => {
+                i.requestSide = jest.fn().mockResolvedValue(undefined)
+
+                await announceAndWait(200000)
+
+                expect(i.requestSide).toHaveBeenCalledTimes(2)
+                expect(i.services).toHaveLength(1)
+            })
+
+            test('is not repeated while the controller is connected', async () => {
+                await announceAndWait(1000)
+                i.connectedPeripherals = [{id:'one', peripheral:{}}]
+
+                await jest.advanceTimersByTimeAsync(60000)
+
+                expect(i.requestSide).toHaveBeenCalledTimes(1)
+                expect(i.services).toHaveLength(1)
+            })
+
+            test('the controller cannot be connected by others while it is asked again', async () => {
+                i.requestSide = jest.fn().mockResolvedValueOnce(undefined).mockReturnValue(new Promise( ()=>{}))
+
+                await announceAndWait(31000)
+
+                expect(i.createPeripheralFromSettings({address:'address-one'})).toBeNull()
+            })
+
+            test('a disconnect cancels the repeat, the controller is asked when it is announced again', async () => {
+                await announceAndWait(1000)
+                i.cancelSideRepeats()
+                await jest.advanceTimersByTimeAsync(60000)
+                expect(i.requestSide).toHaveBeenCalledTimes(1)
+
+                i.services = []
+                i.emitted = []
+                await announceAndWait(1000)
+
+                expect(i.requestSide).toHaveBeenCalledTimes(2)
+            })
+        })
+
+        test('without manufacturer data the controller is asked before it is listed', async () => {
+            i.requestSide = jest.fn().mockResolvedValue('right')
+
+            i.onPeripheralFound(pod('one'))
+            expect(found).toHaveLength(0)
+            await resolveNextTick()
+
+            expect(found.map( d=>[d.address,d.side])).toEqual([['address-one','right']])
+        })
+
+        test('a controller is asked once per session', async () => {
+            await announce(pod('one'))
+            i.services = []
+            i.emitted = []
+            await announce(pod('one'))
+
+            expect(i.requestSide).toHaveBeenCalledTimes(1)
+        })
+
+        test('the side of a saved device is not requested again', async () => {
+            const getAll = jest.fn().mockReturnValue([{getSettings:()=>({address:'x', halves:{left:{address:'address-one'}}})}])
+            i.getAdapterFactory = jest.fn().mockReturnValue({getAllInstances:getAll, getProtocol:()=>undefined})
+
+            await announce(pod('one'))
+
+            expect(found.map( d=>d.side)).toEqual(['left'])
+            expect(i.requestSide).not.toHaveBeenCalled()
+        })
+
+        const volt = (id:string, services:string[]=['1826']) => pod(id, {name:'Volt', services})
+        const notSupportedLogs = () => i.logEvent.mock.calls.filter( (c:any[])=> c[0].message==='peripheral not supported')
+
+        test('any two devices with the same name and different addresses are both listed', () => {
+            i.expectedServices = ['1826']
+            announce(volt('one'))
+            announce(volt('one'))
+            announce(volt('two'))
+
+            expect(addresses(found)).toEqual(['address-one','address-two'])
+            expect(addresses(i.buildDeviceSettings(i.matching))).toEqual(['address-one','address-two'])
+            expect(i.services).toHaveLength(2)
+        })
+
+        test('without an address the id tells them apart', () => {
+            i.expectedServices = ['1826']
+            const withoutAddress = (id:string) => ({...volt(id), address:undefined})
+
+            announce(withoutAddress('one'))
+            announce(withoutAddress('one'))
+            announce(withoutAddress('two'))
+
+            expect(addresses(found)).toEqual(['one','two'])
+            expect(i.services).toHaveLength(2)
+        })
+
+        test('an unsupported device does not hide a supported one with the same name', () => {
+            i.expectedServices = ['1826']
+            announce(volt('other', ['1234']))
+            announce(volt('trainer'))
+
+            expect(addresses(found)).toEqual(['address-trainer'])
+        })
+
+        test('an unsupported device is not evaluated again', () => {
+            i.expectedServices = ['1826']
+            const isSupported = jest.spyOn(i, 'isSupportedPeripheral')
+
+            announce(volt('other', ['1234']))
+            announce(volt('other', ['1234']))
+
+            expect(isSupported).toHaveBeenCalledTimes(1)
+            isSupported.mockRestore()
+        })
+
+        test('unsupported devices are logged once per name', () => {
+            i.expectedServices = ['1826']
+            announce(volt('one', ['1234']))
+            announce(volt('two', ['1234']))
+            announce(pod('three', {name:'Speaker', services:['1234']}))
+
+            expect(notSupportedLogs().map( (c:any[])=>c[0].name)).toEqual(['Volt','Speaker'])
+            expect(i.unsupported).toHaveLength(3)
+        })
+    })
+
     describe('background activity (pause reasons)', () => {
         let i:any
 

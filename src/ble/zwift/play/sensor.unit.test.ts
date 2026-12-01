@@ -419,4 +419,194 @@ describe('BleZwiftPlaySensor', () => {
             expect(onKey).toHaveBeenCalledWith(expect.objectContaining({key: expected}))
         })
     })
+
+    describe('Zwift Click v2 without manufacturer data', () => {
+        const createSensor = (name:string='Zwift Click', manufacturerData?:string) => {
+            const peripheral = { getManufacturerData: ()=>manufacturerData, getInfo: ()=>({name, address:'a'}) }
+            const sensor:any = new BleZwiftPlaySensor(peripheral as any, { logger: MockLogger })
+            sensor.logEvent = jest.fn()
+            return sensor
+        }
+
+        const released = 0xFFFF // bit set = button released
+        const keyPad = (buttonMap:number) => Buffer.concat([Buffer.from([0x23]), Buffer.from(RideKeyPadStatus.toBinary({buttonMap, analogButtons:[]}))])
+        const press = (sensor:any, bit:number):string[] => {
+            const keys:string[] = []
+            const onKey = (e:any) => keys.push(e.key)
+            sensor.on('key-pressed', onKey)
+            sensor.onMeasurement(keyPad(released & ~bit))
+            sensor.onMeasurement(keyPad(released))
+            sensor.off('key-pressed', onKey)
+            return keys
+        }
+        const fallbackLogs = (sensor:any) =>
+            sensor.logEvent.mock.calls.filter( (c:any[])=> c[0].message==='Zwift Click v2 assumed, no manufacturer data')
+
+        test.each([
+            [0x1000, 'up'],             // right "+"
+            [0x0100, 'down'],           // left "-"
+            [0x2000, 'r-shift-down'],
+            [0x0020, 'b'],
+            [0x0002, 'up'],             // d-pad
+        ])('button bit %s of a Zwift Click is reported as %s', (bit, expected) => {
+            expect(press(createSensor(), bit)).toEqual([expected])
+        })
+
+        test('a Zwift Ride keeps its key names', () => {
+            const sensor = createSensor('Zwift Ride')
+            expect(press(sensor, 0x1000)).toEqual(['r-shift-up'])
+            expect(press(sensor, 0x0100)).toEqual(['l-shift-up'])
+        })
+
+        test('manufacturer data wins: a Click identified as v1 is not remapped', () => {
+            const sensor = createSensor('Zwift Click', '4a090941db')
+            expect(press(sensor, 0x0100)).toEqual(['l-shift-up'])
+            expect(fallbackLogs(sensor)).toHaveLength(0)
+        })
+
+        test('the keys of a first generation Click are unchanged', () => {
+            const sensor = createSensor()
+            const onKey = jest.fn()
+            sensor.on('key-pressed', onKey)
+
+            // type 0x37, field 1 "+", field 2 "-", 0 = pressed
+            sensor.onMeasurement(Buffer.from([0x37, 0x08, 0x01, 0x10, 0x00]))
+            sensor.onMeasurement(Buffer.from([0x37, 0x08, 0x01, 0x10, 0x01]))
+
+            expect(onKey).toHaveBeenCalledWith(expect.objectContaining({key: 'down'}))
+            expect(fallbackLogs(sensor)).toHaveLength(0)
+        })
+
+        test('pairing still sends the plain RideOn after the fallback was applied', async () => {
+            const sensor = createSensor()
+            sensor.write = jest.fn().mockResolvedValue(Buffer.from([]))
+            press(sensor, 0x0100)
+
+            await sensor.pair()
+
+            expect(sensor.write).toHaveBeenCalledWith(expect.anything(), Buffer.from('RideOn'), {withoutResponse:true})
+        })
+
+        test('the fallback is logged once per connection', () => {
+            const sensor = createSensor()
+            press(sensor, 0x0100)
+            press(sensor, 0x1000)
+            expect(fallbackLogs(sensor)).toHaveLength(1)
+
+            sensor.resetHubState()
+            press(sensor, 0x1000)
+            expect(fallbackLogs(sensor)).toHaveLength(2)
+        })
+    })
+
+    describe('controller information', () => {
+        const createSensor = (props:{isTrainer?:boolean}={}) => {
+            const peripheral = { getManufacturerData: ():any=>undefined, getInfo: ()=>({name:'Zwift Ride', address:'a'}) }
+            const sensor:any = new BleZwiftPlaySensor(peripheral as any, { logger: MockLogger })
+            sensor.logEvent = jest.fn()
+            sensor.write = jest.fn().mockResolvedValue(Buffer.from([]))
+            if (props.isTrainer)
+                sensor.isFM = true
+            return sensor
+        }
+        const rideOn = Buffer.from('RideOn')
+        // reply of a left Ride half to the information request (serial number replaced)
+        const reply = Buffer.from('3c080012310a2f0881041204000002011a0a5a776966742052696465320f30382d4141424243434444454546463a03422e3048015008', 'hex')
+        const logs = (sensor:any, message:string) => sensor.logEvent.mock.calls.map( (c:any[])=>c[0]).filter( (e:any)=> e.message===message)
+
+        test('is requested once the controller confirmed the pairing', () => {
+            const sensor = createSensor()
+
+            sensor.onResponse(rideOn)
+            sensor.onResponse(rideOn)
+
+            expect(sensor.write).toHaveBeenCalledTimes(1)
+            expect(sensor.write).toHaveBeenCalledWith('00000003-19ca-4651-86e5-fa29dcdd09d1', Buffer.from([0x00,0x08,0x00]), {withoutResponse:true})
+        })
+
+        test('is requested again after a reconnect', () => {
+            const sensor = createSensor()
+            sensor.onResponse(rideOn)
+
+            sensor.resetHubState()
+            sensor.onResponse(rideOn)
+
+            expect(sensor.write).toHaveBeenCalledTimes(2)
+        })
+
+        test('is not requested from a trainer', () => {
+            const sensor = createSensor({isTrainer:true})
+            sensor.onResponse(rideOn)
+            expect(sensor.write).not.toHaveBeenCalled()
+        })
+
+        test('the reply is logged with the reported type', () => {
+            const sensor = createSensor()
+
+            sensor.onResponse(reply)
+
+            expect(logs(sensor,'controller info')).toEqual([expect.objectContaining({name:'Zwift Ride', reportedType:8, serialPrefix:'08', hwVersion:'B.0'})])
+        })
+
+        test('the side is reported as twin-side', () => {
+            const sensor = createSensor()
+            const reported = jest.fn()
+            sensor.on('twin-side', reported)
+
+            sensor.onResponse(reply)
+
+            expect(reported).toHaveBeenCalledWith({address:'a', id:undefined, side:'left'})
+        })
+
+        test('a trainer does not report a side', () => {
+            const sensor = createSensor({isTrainer:true})
+            const reported = jest.fn()
+            sensor.on('twin-side', reported)
+
+            sensor.onResponse(reply)
+
+            expect(reported).not.toHaveBeenCalled()
+        })
+
+        const requestingSensor = () => {
+            const sensor = createSensor()
+            sensor.startSensor = jest.fn().mockResolvedValue(true)
+            sensor.isConnected = ()=>true
+            sensor.peripheral.subscribeSelected = jest.fn().mockResolvedValue(true)
+            sensor.pair = jest.fn( async ()=>{ sensor.onResponse(rideOn); sensor.onResponse(reply); return true })
+            return sensor
+        }
+
+        test('requestSide() connects, asks and returns the reported side', async () => {
+            await expect(requestingSensor().requestSide()).resolves.toBe('left')
+        })
+
+        // the right half stops sending its buttons once it is told to stop notifying them
+        test('requestSide() subscribes the replies only, never the buttons', async () => {
+            const sensor = requestingSensor()
+
+            await sensor.requestSide()
+
+            expect(sensor.peripheral.subscribeSelected).toHaveBeenCalledTimes(1)
+            expect(sensor.peripheral.subscribeSelected).toHaveBeenCalledWith(
+                ['00000004-19ca-4651-86e5-fa29dcdd09d1'], expect.any(Function))
+        })
+
+        test('requestSide() returns nothing if the controller cannot be reached', async () => {
+            const sensor = createSensor()
+            sensor.startSensor = jest.fn().mockResolvedValue(false)
+
+            await expect(sensor.requestSide()).resolves.toBeUndefined()
+        })
+
+        test('a failing request is only logged', async () => {
+            const sensor = createSensor()
+            sensor.write = jest.fn().mockRejectedValue(new Error('not connected'))
+
+            sensor.onResponse(rideOn)
+            await new Promise( done => setTimeout(done,0) )
+
+            expect(logs(sensor,'warning')).toEqual([expect.objectContaining({fn:'requestControllerInfo', error:'not connected'})])
+        })
+    })
 })
