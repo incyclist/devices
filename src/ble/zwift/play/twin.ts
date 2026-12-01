@@ -4,7 +4,7 @@
  */
 import { BleDeviceSettings, BleTwinSide } from "../../types.js"
 
-const TWIN_MODELS = ['Zwift Click', 'Zwift Ride']
+const TWIN_MODELS = new Set(['Zwift Click', 'Zwift Ride'])
 
 // device type, as found in the manufacturer data and in the device information a controller reports on request
 const SIDES:Record<number,BleTwinSide> = {
@@ -15,7 +15,7 @@ const SIDES:Record<number,BleTwinSide> = {
 }
 
 /** @returns true if a controller of this name can consist of two halves */
-export const isZwiftTwinModel = (name?:string):boolean => TWIN_MODELS.includes(name)
+export const isZwiftTwinModel = (name?:string):boolean => TWIN_MODELS.has(name)
 
 /** @returns the side of a device type, undefined for anything which is not a half of a twin controller */
 export const getSideOfType = (type?:number):BleTwinSide|undefined => type===undefined ? undefined : SIDES[type]

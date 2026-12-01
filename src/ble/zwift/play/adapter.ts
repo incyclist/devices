@@ -93,7 +93,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
             const connected = await super.startSensor()
             // the second half is optional, the start does not wait for it
             if (connected)
-                this.connectOtherHalf()
+                void this.connectOtherHalf()
             return connected
         })
     }
@@ -198,7 +198,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
             this.listenTo(this.partner)
             return true
         }
-        this.releaseSensor(this.partner)
+        void this.releaseSensor(this.partner)
         this.partner = undefined
         return false
     }
@@ -276,7 +276,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
         const now = Date.now()
         this.lastMessages.set(sensor, now)
 
-        if (!this.isStarted() || this.isStarting() || this.partnerPromise || !this.hasTwoCandidates())
+        if (!this.isStarted() || this.isStarting() || this.partnerPromise!==undefined || !this.hasTwoCandidates())
             return
         if (now-this.lastHalfAttempt < HALF_RETRY_INTERVAL)
             return
@@ -284,7 +284,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
         if (sensor===this.partner && this.isLost(this.device))
             this.replaceFirstHalf()
         else if (sensor===this.device && this.isLost(this.partner))
-            this.connectOtherHalf()
+            void this.connectOtherHalf()
     }
 
     protected isLost(sensor?:BleZwiftPlaySensor):boolean {
@@ -307,7 +307,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
         this.updateSensor(this.partner.getPeripheral())
         this.device.on('disconnected', this.onDeviceDisconnectHandler)
         this.listenTo(this.device)
-        this.connectOtherHalf()
+        void this.connectOtherHalf()
     }
 
     // true, if another controller holds a connection to this address
@@ -447,7 +447,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
             this.device = new BleZwiftPlaySensor( peripheral, {logger:this.logger})
         }
         this.listenForSide(this.device)
-        this.releaseSensor(previous)
+        void this.releaseSensor(previous)
     }
 
     protected getSensorAddress():string|undefined {

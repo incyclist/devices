@@ -641,14 +641,16 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
             return
         this.addCompleting(announcement)
 
-        this.requestSide(announcement).then( side=> {
-            announcement.side = side
-            this.requestedSides.set(getAnnouncedAddress(announcement), side)
-            this.removeCompleting(announcement)
-            this.addService(announcement)
-            if (!side)
-                this.scheduleSideRepeat(announcement)
-        })
+        this.requestSide(announcement)
+            .then( side=> {
+                announcement.side = side
+                this.requestedSides.set(getAnnouncedAddress(announcement), side)
+                this.removeCompleting(announcement)
+                this.addService(announcement)
+                if (!side)
+                    this.scheduleSideRepeat(announcement)
+            })
+            .catch( err=> { this.logError(err,'identifySide') })
     }
 
     // a request can remain unanswered, so a controller is asked once more later on
@@ -1067,7 +1069,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     }
 
     protected alreadyEmitted(service:BlePeripheralAnnouncement):boolean {
-        return this.emitted.find(s => this.isSameDevice(s,service) || s.peripheral.address===service.peripheral.address ) !== undefined
+        return this.emitted.some(s => this.isSameDevice(s,service) || s.peripheral.address===service.peripheral.address )
     }
 
 
@@ -1116,7 +1118,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     }
 
     protected isKnownUnsupported(service:BlePeripheralAnnouncement):boolean {
-        return this.unsupported.find(s => this.isSameDevice(s,service)) !== undefined
+        return this.unsupported.some(s => this.isSameDevice(s,service))
     }
     protected removeCompleting(service:BlePeripheralAnnouncement):void { 
         const existingIdx = this.incompleteServices.findIndex(s => this.isSameDevice(s,service))
@@ -1127,7 +1129,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
 
 
     protected isCompleting(service:BlePeripheralAnnouncement):boolean {
-        return this.incompleteServices.find(s => this.isSameDevice(s,service)) !== undefined
+        return this.incompleteServices.some(s => this.isSameDevice(s,service))
     }
 
 
