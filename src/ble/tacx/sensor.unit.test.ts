@@ -148,6 +148,23 @@ describe('Tacx Sensor',()=>{
             expect(peripheral.write).toHaveBeenCalledWith(TACX_FE_C_TX, Buffer.from('a4094f0531ffffffffff20030a','hex'), {withoutResponse:true})
         })
 
+        // the checksum of both messages is 0xFF
+        test.each([
+            [181, 'a4094f0531ffffffffffd402ff'],
+            [436, 'a4094f0531ffffffffffd006ff']
+        ])('sendTargetPower(%i) with a checksum of 0xFF', async (power, expected)=>{
+            const {peripheral, tacx} = setup()
+            await tacx.sendTargetPower(power)
+            expect(peripheral.write).toHaveBeenCalledWith(TACX_FE_C_TX, Buffer.from(expected,'hex'), {withoutResponse:true})
+        })
+
+        // the running XOR is 0xFF after the slope LSB, two bytes before the end of the payload
+        test('sendTrackResistance(0.115) with an intermediate checksum of 0xFF', async ()=>{
+            const {peripheral, tacx} = setup()
+            await tacx.sendTrackResistance(0.115)
+            expect(peripheral.write).toHaveBeenCalledWith(TACX_FE_C_TX, Buffer.from('a4094f0533ffffffff2b4eff4e','hex'), {withoutResponse:true})
+        })
+
         test('sendWindResistance(0.5, 10, 0.2)', async ()=>{
             const {peripheral, tacx} = setup()
             const res = await tacx.sendWindResistance(0.5, 10, 0.2)
