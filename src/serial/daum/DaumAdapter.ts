@@ -296,8 +296,10 @@ export default class DaumAdapter<S extends SerialDeviceSettings, P extends Devic
         this.logEvent({message:'start update pull', port:this.getPort()})
         const ivSync = setInterval( ()=>{
             
-            this.bikeSync().catch() 
-            
+            this.bikeSync().catch( err=> {
+                this.logEvent({message:'bike sync error', port:this.getPort(), error:err.message, stack:err.stack})
+            })
+
         } ,this.pullFrequency)
 
         const ivUpdate = setInterval( ()=>{
@@ -636,16 +638,12 @@ export default class DaumAdapter<S extends SerialDeviceSettings, P extends Devic
             this.deviceData.slope = request.slope;
         }
         
+        // an error thrown here rejects the promise
         return new Promise ( (resolve) => {
-
-            const fn = async () => { 
-                let bikeRequest = this.getCyclingMode().buildUpdate(request)
-                this.logEvent({message:'add request',request:bikeRequest})
-                this.requests.push(bikeRequest);
-                resolve(bikeRequest);    
-            }
-
-            fn();
+            const bikeRequest = this.getCyclingMode().buildUpdate(request)
+            this.logEvent({message:'add request',request:bikeRequest})
+            this.requests.push(bikeRequest);
+            resolve(bikeRequest);
         });
     }
 

@@ -111,9 +111,9 @@ export class TBleSensor extends EventEmitter implements IBleSensor {
         return !!this.peripheral
     }
 
-    async pair(): Promise<boolean> {
+    pair(): Promise<boolean> {
         // normally there is no pairing required, i.e. default should immediately return TRUE
-        return true
+        return Promise.resolve(true)
     }
 
 

@@ -298,7 +298,7 @@ export class BlePeripheral implements IBlePeripheral {
         const promise = this.discoverServicesPromise
         
         const res = await promise
-        sleep(0).then(()=> { delete this.discoverServicesPromise} )
+        setTimeout( ()=> { delete this.discoverServicesPromise}, 0)
 
         const isComplete = !this.isServiceCompletenessCheckApplicable() || this.checkAnnouncedServices(res)
         this.serviceDiscoveryIncomplete = !isComplete
@@ -377,7 +377,7 @@ export class BlePeripheral implements IBlePeripheral {
         this.discoverCharacteristicsPromise[serviceUUID] = this.discoverCharacteristicsPromise[serviceUUID] ?? this._discoverCharacteristics(serviceUUID)
         const promise = this.discoverCharacteristicsPromise[serviceUUID]
         const res = await promise
-        sleep(0).then(()=> { delete this.discoverCharacteristicsPromise[serviceUUID]} )
+        setTimeout( ()=> { delete this.discoverCharacteristicsPromise[serviceUUID]}, 0)
         return res
     }
 
@@ -880,9 +880,10 @@ export class BlePeripheral implements IBlePeripheral {
             }
 
             if ( !options?.withoutResponse ) {
-                this.subscribe(characteristicUUID,null).then( () => {
-                    write()
-                })
+                // a failure to subscribe or write must reject this write, otherwise it never settles
+                this.subscribe(characteristicUUID,null)
+                    .then( () => { write() })
+                    .catch( settleReject )
             }
             else {
                 write()

@@ -473,8 +473,9 @@ export default class BleWahooDevice extends BleFitnessMachineDevice {
 
     }
 
-    async setWheelCircumference(wheelCircumference: number): Promise<void> {
+    setWheelCircumference(wheelCircumference: number): Promise<void> {
         this.wheelCircumference = wheelCircumference
+        return Promise.resolve()
     }
     getWheelCircumference(): number {
         return this.wheelCircumference

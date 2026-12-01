@@ -47,7 +47,7 @@ export class DirectConnectPeripheral implements IBlePeripheral {
 
     getInfo(): BleDeviceIdentifier {
         return {
-            id: this.announcement?.address?.replace(/:/g,''),
+            id: this.announcement?.address?.replaceAll(':',''),
             address: this.announcement?.address,
             name: this.announcement?.name
         }
