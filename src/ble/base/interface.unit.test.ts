@@ -577,6 +577,152 @@ describe('BleInterface', () => {
             expect(i.isSupportedPeripheral(i.buildAnnouncement(clickV2(0x09)))).toBe(true)
         })
     })
+    describe('devices sharing a name', () => {
+        let i:any
+        let found:any[]
+
+        // a pod without manufacturer data, as older desktop apps announce it
+        const pod = (id:string, props:{name?:string, services?:string[], manufacturerData?:Buffer}={}) => {
+            const {name='Zwift Click', services=['1800','fc82'], manufacturerData} = props
+            return {id, address:`address-${id}`, advertisement:{localName:name, serviceUuids:services, manufacturerData}}
+        }
+        const announce = (peripheral:any) => i.onPeripheralFound(peripheral)
+        const addresses = (list:any[]) => list.map( d=>d.address)
+
+        beforeEach( ()=>{
+            i = BleInterface.getInstance({logger: logger as EventLogger})
+            i.expectedServices = []
+            i.services = []
+            i.emitted = []
+            i.matching = []
+            i.incompleteServices = []
+            i.unsupported = []
+            i.isConnected = jest.fn().mockReturnValue(true)
+            i.isDiscovering = jest.fn().mockReturnValue(true)
+            i.logEvent = jest.fn()
+            found = []
+            i.on('device', (d:any)=> found.push(d))
+        })
+        afterEach( ()=>{
+            i.removeAllListeners('device');
+            (BleInterface as any)._instance = undefined
+        })
+
+        test.each([['left','right'],['right','left']])('without manufacturer data both are listed (%s first)', (first, second) => {
+            announce(pod(first))
+            announce(pod(second))
+
+            expect(addresses(found)).toEqual([`address-${first}`,`address-${second}`])
+            expect(addresses(i.buildDeviceSettings(i.matching))).toEqual([`address-${first}`,`address-${second}`])
+        })
+
+        test('each one can be re-created from its saved settings', () => {
+            announce(pod('left'))
+            announce(pod('right'))
+
+            for (const settings of found) {
+                expect(i.createPeripheralFromSettings(settings).getInfo().address).toBe(settings.address)
+            }
+        })
+
+        test('repeated announcements do not add entries', () => {
+            announce(pod('left'))
+            announce(pod('right'))
+            announce(pod('left'))
+            announce(pod('right'))
+
+            expect(found).toHaveLength(2)
+            expect(i.services).toHaveLength(2)
+        })
+
+        test('cached devices are all emitted again on the next scan', () => {
+            announce(pod('left'))
+            announce(pod('right'))
+            found.length = 0
+            i.emitted = []
+
+            i.emitCachedDevices()
+
+            expect(addresses(found)).toEqual(['address-left','address-right'])
+        })
+
+        test('while the services of one are being discovered, the other one is not skipped', () => {
+            i.updateWithServices = jest.fn( (announcement:any)=> {
+                i.addCompleting(announcement)
+                return new Promise( ()=>{})
+            })
+
+            // announcing only FC82 requires a service discovery first
+            announce(pod('left', {services:['fc82']}))
+            announce(pod('right', {services:['fc82']}))
+            announce(pod('left', {services:['fc82']}))
+
+            expect(i.updateWithServices).toHaveBeenCalledTimes(2)
+        })
+
+        test('with manufacturer data only the left side of a Click v2 is listed', () => {
+            announce(pod('right', {manufacturerData:Buffer.from([0x4a,0x09,0x0a])}))
+            announce(pod('left', {manufacturerData:Buffer.from([0x4a,0x09,0x0b])}))
+
+            expect(addresses(found)).toEqual(['address-left'])
+        })
+
+        const volt = (id:string, services:string[]=['1826']) => pod(id, {name:'Volt', services})
+        const notSupportedLogs = () => i.logEvent.mock.calls.filter( (c:any[])=> c[0].message==='peripheral not supported')
+
+        test('any two devices with the same name and different addresses are both listed', () => {
+            i.expectedServices = ['1826']
+            announce(volt('one'))
+            announce(volt('one'))
+            announce(volt('two'))
+
+            expect(addresses(found)).toEqual(['address-one','address-two'])
+            expect(addresses(i.buildDeviceSettings(i.matching))).toEqual(['address-one','address-two'])
+            expect(i.services).toHaveLength(2)
+        })
+
+        test('without an address the id tells them apart', () => {
+            i.expectedServices = ['1826']
+            const withoutAddress = (id:string) => ({...volt(id), address:undefined})
+
+            announce(withoutAddress('one'))
+            announce(withoutAddress('one'))
+            announce(withoutAddress('two'))
+
+            expect(addresses(found)).toEqual(['one','two'])
+            expect(i.services).toHaveLength(2)
+        })
+
+        test('an unsupported device does not hide a supported one with the same name', () => {
+            i.expectedServices = ['1826']
+            announce(volt('other', ['1234']))
+            announce(volt('trainer'))
+
+            expect(addresses(found)).toEqual(['address-trainer'])
+        })
+
+        test('an unsupported device is not evaluated again', () => {
+            i.expectedServices = ['1826']
+            const isSupported = jest.spyOn(i, 'isSupportedPeripheral')
+
+            announce(volt('other', ['1234']))
+            announce(volt('other', ['1234']))
+
+            expect(isSupported).toHaveBeenCalledTimes(1)
+            isSupported.mockRestore()
+        })
+
+        test('unsupported devices are logged once per name', () => {
+            i.expectedServices = ['1826']
+            announce(volt('one', ['1234']))
+            announce(volt('two', ['1234']))
+            announce(pod('three', {name:'Speaker', services:['1234']}))
+
+            expect(notSupportedLogs().map( (c:any[])=>c[0].name)).toEqual(['Volt','Speaker'])
+            expect(i.unsupported).toHaveLength(3)
+        })
+    })
+
     describe('background activity (pause reasons)', () => {
         let i:any
 

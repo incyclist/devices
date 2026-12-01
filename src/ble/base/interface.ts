@@ -944,22 +944,33 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     }
 
     protected alreadyEmitted(service:BlePeripheralAnnouncement):boolean {
-        return this.emitted.find(s => s.name === service.name || s.peripheral.address===service.peripheral.address ) !== undefined
+        return this.emitted.find(s => this.isSameDevice(s,service) || s.peripheral.address===service.peripheral.address ) !== undefined
     }
 
 
     protected buildDeviceSettings(matching:string[]=[]) {
 
+        const used:BlePeripheralAnnouncement[] = []
+
         return matching.map( (name)=> {
-            const announcement = this.services.find(s=>s.service.name===name)
+            const candidates = this.services.filter(s=>s.service.name===name)
+            // different devices can share a name (see isSameDevice), each occurrence then stands for another one
+            const announcement = candidates.find( c=> !used.some( u=> this.isSameDevice(u,c.service))) ?? candidates[0]
+            used.push(announcement.service)
             return this.createDeviceSetting(announcement.service)
         })
+    }
+
+    // Names are not unique (e.g. the two pods of a Zwift Click v2, or two trainers of the same model), so the address
+    // counts too: devices must not hide each other. A device which changes its address is seen as a new one
+    protected isSameDevice(a:BlePeripheralAnnouncement, b:BlePeripheralAnnouncement):boolean {
+        return a.name===b.name && getAnnouncedAddress(a)===getAnnouncedAddress(b)
     }
 
 
     protected addCompleting(service:BlePeripheralAnnouncement):void { 
 
-        const existing = this.incompleteServices.find(s => s.name === service.name)
+        const existing = this.incompleteServices.find(s => this.isSameDevice(s,service))
         if (existing)  {
             const idx = this.incompleteServices.indexOf(existing)
             this.incompleteServices[idx]= service
@@ -971,7 +982,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
 
     protected addUnsupported(service:BlePeripheralAnnouncement):void {
 
-        const existing = this.unsupported.find(s => s.name === service.name)
+        const existing = this.unsupported.find(s => this.isSameDevice(s,service))
         if (existing)  {
             const idx = this.unsupported.indexOf(existing)
             this.unsupported[idx]= service  
@@ -982,10 +993,10 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     }
 
     protected isKnownUnsupported(service:BlePeripheralAnnouncement):boolean {
-        return this.unsupported.find(s => s.name === service.name) !== undefined
+        return this.unsupported.find(s => this.isSameDevice(s,service)) !== undefined
     }
     protected removeCompleting(service:BlePeripheralAnnouncement):void { 
-        const existingIdx = this.incompleteServices.findIndex(s => s.name === service.name)
+        const existingIdx = this.incompleteServices.findIndex(s => this.isSameDevice(s,service))
         if (existingIdx !== -1) { 
             this.incompleteServices.splice(existingIdx,1)            
         }
@@ -993,7 +1004,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
 
 
     protected isCompleting(service:BlePeripheralAnnouncement):boolean {
-        return this.incompleteServices.find(s => s.name === service.name) !== undefined
+        return this.incompleteServices.find(s => this.isSameDevice(s,service)) !== undefined
     }
 
 
@@ -1038,7 +1049,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
 
         if (service.name.startsWith('Zwift')) {
             // Both Click v2 pucks advertise as "Zwift Click". The left one also reports the right one's
-            // buttons, so only the left one is used (devices are matched by name, so the first one found would win)
+            // buttons, so only the left one is used
             if (isZwiftClickV2Right(service.manufacturerData)) {
                 this.logEvent({message:'Zwift Click v2 right side ignored', address:service.peripheral?.address})
                 return false
@@ -1049,7 +1060,9 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         const supported = found.filter( uuid => expected.includes(uuid) )??[]
 
         if (!supported.length) {
-            this.logEvent({message:'peripheral not supported', name:service.name, uuids:service.serviceUUIDs})
+            // logged once per name: devices which change their address would fill the log otherwise
+            if (!this.unsupported.some(s => s.name===service.name))
+                this.logEvent({message:'peripheral not supported', name:service.name, uuids:service.serviceUUIDs})
             this.addUnsupported(service)
         }
 
@@ -1058,7 +1071,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     }
 
     protected find(service:BlePeripheralAnnouncement) {
-        return  this.services.find( a=> a.service.name===service.name && a.service?.peripheral?.address  && this.isAnnouncementValid(a) )
+        return  this.services.find( a=> this.isSameDevice(a.service,service) && a.service?.peripheral?.address  && this.isAnnouncementValid(a) )
     }
     protected getAll() {
         return this.services.filter( a=> this.isAnnouncementValid(a) )
@@ -1286,6 +1299,10 @@ export class BleInterfaceFactory extends InterfaceFactory{
         return this.iface
     }
 }
+
+// not every binding provides an address, the id identifies the device then
+const getAnnouncedAddress = (announcement:BlePeripheralAnnouncement):string =>
+    announcement.peripheral?.address || announcement.peripheral?.id
 
 // Zwift manufacturer data: company id 0x094A (little endian) followed by the device type, 0x0A = Click v2 right side
 const isZwiftClickV2Right = (manufacturerData?:Buffer):boolean =>
