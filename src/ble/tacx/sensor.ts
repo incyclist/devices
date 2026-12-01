@@ -469,7 +469,7 @@ export default class TacxAdvancedFitnessMachineDevice extends BleFitnessMachineD
     protected getChecksum(message: any[]): number {
 		let checksum = 0;
 		message.forEach((byte) => {
-			checksum = (checksum ^ byte) % 0xFF;
+			checksum = (checksum ^ byte) & 0xFF;
 		});
 		return checksum;
 	}
