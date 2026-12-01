@@ -21,6 +21,8 @@ const BLE_EXPIRATION_TIMEOUT = 10*1000*60 // 10min
 const DEFAULT_PAUSE_REASON = 'app-background'
 // how long a twin controller gets to report its side before it is listed without one
 const TWIN_SIDE_TIMEOUT = 8000
+// when a controller which has not reported its side is asked once more
+const TWIN_SIDE_REPEAT_DELAY = 30000
 
 // how long waitForPeripheral() scans on its own while the background scan is paused
 const TEMPORARY_SCAN_TIMEOUT = 30*1000
@@ -68,6 +70,8 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     protected matching: string[] = []
     // sides controllers have reported in this session, by address (undefined: asked, but no side reported)
     protected requestedSides = new Map<string,BleTwinSide|undefined>()
+    // controllers which have been asked a second time, or are going to be
+    protected repeatedSideRequests = new Map<string,ReturnType<typeof setTimeout>>()
 
     /**
      * Desired state for the self-restarting peripheral scan. Deliberately not cleared by
@@ -284,6 +288,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
                 this.logEvent({message:'disconnect request'});
     
             this.emit('disconnect-request')
+            this.cancelSideRepeats()
             // stop peripheral discovery
             await this.stopPeripheralScan()
     
@@ -641,7 +646,47 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
             this.requestedSides.set(getAnnouncedAddress(announcement), side)
             this.removeCompleting(announcement)
             this.addService(announcement)
+            if (!side)
+                this.scheduleSideRepeat(announcement)
         })
+    }
+
+    // a request can remain unanswered, so a controller is asked once more later on
+    protected scheduleSideRepeat(announcement:BlePeripheralAnnouncement):void {
+        const address = getAnnouncedAddress(announcement)
+        if (this.repeatedSideRequests.has(address))
+            return
+
+        const timer = setTimeout( ()=> { this.repeatSideRequest(announcement) }, TWIN_SIDE_REPEAT_DELAY)
+        this.repeatedSideRequests.set(address, timer)
+    }
+
+    protected repeatSideRequest(announcement:BlePeripheralAnnouncement):void {
+        // asking would close the connection of a controller which is in use, and a connected one reports its side itself
+        const id = announcement.peripheral?.id
+        if (!this.isConnected() || this.connectedPeripherals.some( p=> p.id===id))
+            return
+
+        // the controller must not be connected by anyone else while it is asked
+        const listed = this.services.findIndex( s=> this.isSameDevice(s.service,announcement))
+        if (listed!==-1) {
+            this.services.splice(listed,1)
+            const name = this.matching.indexOf(announcement.name)
+            if (name!==-1)
+                this.matching.splice(name,1)
+        }
+        this.emitted = this.emitted.filter( s=> !this.isSameDevice(s,announcement))
+        this.identifySide(announcement)
+    }
+
+    // the controllers whose repeat has not happened yet are asked again when they are announced again
+    protected cancelSideRepeats():void {
+        this.repeatedSideRequests.forEach( (timer,address) => {
+            clearTimeout(timer)
+            if (this.requestedSides.get(address)===undefined)
+                this.requestedSides.delete(address)
+        })
+        this.repeatedSideRequests.clear()
     }
 
     protected async requestSide(announcement:BlePeripheralAnnouncement):Promise<BleTwinSide|undefined> {
@@ -1346,6 +1391,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
             await this.discoverTask.stop()
         }
 
+        this.cancelSideRepeats()
         this.removeAllListeners()
         this.internalEvents.removeAllListeners()
 

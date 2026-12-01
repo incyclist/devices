@@ -123,20 +123,17 @@ describe('ZwiftPlayAdapter', () => {
         })
 
         test.each([
-            ['BB:22', ['AA:11','BB:22'], true,  1],
-            ['AA:11', ['AA:11','BB:22'], true,  0],
-            ['BB:22', ['BB:22'],         true,  0],
-            ['BB:22', ['AA:11','BB:22'], false, 0],
-        ])('connected to %s, visible %s, started %s: restarts %s times', async (current, visible, started, restarts) => {
-            const {adapter} = createAdapter(twin(), visible)
-            adapter.getSensor = ()=>({getPeripheral:()=>({getInfo:()=>({address:current})})})
+            ['the start is in progress', true,  true],
+            ['not started',              false, false],
+        ])('the second half is not added while %s', async (_name, started, starting) => {
+            const {adapter} = createAdapter(twin(), ['AA:11','BB:22'])
             adapter.isStarted = ()=>started
-            adapter.stop = jest.fn().mockResolvedValue(true)
-            adapter.start = jest.fn().mockResolvedValue(true)
+            adapter.isStarting = ()=>starting
+            adapter.connectOtherHalf = jest.fn()
 
             await adapter.usePreferredHalf()
 
-            expect(adapter.start).toHaveBeenCalledTimes(restarts)
+            expect(adapter.connectOtherHalf).not.toHaveBeenCalled()
         })
     })
 })

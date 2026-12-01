@@ -721,6 +721,72 @@ describe('BleInterface', () => {
             expect(i.requestSide).not.toHaveBeenCalled()
         })
 
+        describe('an unanswered side request', () => {
+            beforeEach( ()=>{ 
+                jest.useFakeTimers() 
+                i.repeatedSideRequests = new Map()
+                i.connectedPeripherals = []
+                i.requestSide = jest.fn().mockResolvedValueOnce(undefined).mockResolvedValue('right')
+            })
+            afterEach( ()=>{ i.cancelSideRepeats(); jest.useRealTimers() })
+
+            const announceAndWait = async (ms:number) => {
+                i.onPeripheralFound(pod('one'))
+                await jest.advanceTimersByTimeAsync(ms)
+            }
+
+            test('is repeated once later, and the controller is announced with its side', async () => {
+                await announceAndWait(29000)
+                expect(found.map( d=>d.side)).toEqual([undefined])
+
+                await jest.advanceTimersByTimeAsync(2000)
+
+                expect(found.map( d=>d.side)).toEqual([undefined,'right'])
+                expect(i.services).toHaveLength(1)
+                expect(i.matching).toEqual(['Zwift Click'])
+            })
+
+            test('is not repeated a second time', async () => {
+                i.requestSide = jest.fn().mockResolvedValue(undefined)
+
+                await announceAndWait(200000)
+
+                expect(i.requestSide).toHaveBeenCalledTimes(2)
+                expect(i.services).toHaveLength(1)
+            })
+
+            test('is not repeated while the controller is connected', async () => {
+                await announceAndWait(1000)
+                i.connectedPeripherals = [{id:'one', peripheral:{}}]
+
+                await jest.advanceTimersByTimeAsync(60000)
+
+                expect(i.requestSide).toHaveBeenCalledTimes(1)
+                expect(i.services).toHaveLength(1)
+            })
+
+            test('the controller cannot be connected by others while it is asked again', async () => {
+                i.requestSide = jest.fn().mockResolvedValueOnce(undefined).mockReturnValue(new Promise( ()=>{}))
+
+                await announceAndWait(31000)
+
+                expect(i.createPeripheralFromSettings({address:'address-one'})).toBeNull()
+            })
+
+            test('a disconnect cancels the repeat, the controller is asked when it is announced again', async () => {
+                await announceAndWait(1000)
+                i.cancelSideRepeats()
+                await jest.advanceTimersByTimeAsync(60000)
+                expect(i.requestSide).toHaveBeenCalledTimes(1)
+
+                i.services = []
+                i.emitted = []
+                await announceAndWait(1000)
+
+                expect(i.requestSide).toHaveBeenCalledTimes(2)
+            })
+        })
+
         test('without manufacturer data the controller is asked before it is listed', async () => {
             i.requestSide = jest.fn().mockResolvedValue('right')
 

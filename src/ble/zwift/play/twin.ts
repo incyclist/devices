@@ -28,12 +28,16 @@ export const getSideFromManufacturerData = (data?:Buffer):BleTwinSide|undefined 
  * @param info the device information a controller reports: the type is a field of its own, the serial number starts
  *             with it as well ("08-...")
  */
-export const getSideFromDeviceInfo = (info?:{unknown10?:number, serialNumber?:string}):BleTwinSide|undefined => {
+export const getSideFromDeviceInfo = (info?:{unknown10?:number, serialNumber?:string}):BleTwinSide|undefined => 
+    getSideOfType(getTypeFromDeviceInfo(info))
+
+/** @returns the device type a controller reports, undefined if its information does not contain one */
+export const getTypeFromDeviceInfo = (info?:{unknown10?:number, serialNumber?:string}):number|undefined => {
     if (info?.unknown10!==undefined)
-        return getSideOfType(info.unknown10)
+        return info.unknown10
 
     const prefix = /^([0-9A-Fa-f]{2})-/.exec(info?.serialNumber??'')?.[1]
-    return prefix===undefined ? undefined : getSideOfType(Number.parseInt(prefix,16))
+    return prefix===undefined ? undefined : Number.parseInt(prefix,16)
 }
 
 /** @returns all addresses which belong to the device described by the settings */

@@ -548,13 +548,48 @@ describe('BleZwiftPlaySensor', () => {
             expect(logs(sensor,'controller info')).toEqual([expect.objectContaining({name:'Zwift Ride', reportedType:8, serialPrefix:'08', hwVersion:'B.0'})])
         })
 
-        test('requestSide() connects, asks and returns the reported side', async () => {
+        test('the side is reported as twin-side', () => {
+            const sensor = createSensor()
+            const reported = jest.fn()
+            sensor.on('twin-side', reported)
+
+            sensor.onResponse(reply)
+
+            expect(reported).toHaveBeenCalledWith({address:'a', id:undefined, side:'left'})
+        })
+
+        test('a trainer does not report a side', () => {
+            const sensor = createSensor({isTrainer:true})
+            const reported = jest.fn()
+            sensor.on('twin-side', reported)
+
+            sensor.onResponse(reply)
+
+            expect(reported).not.toHaveBeenCalled()
+        })
+
+        const requestingSensor = () => {
             const sensor = createSensor()
             sensor.startSensor = jest.fn().mockResolvedValue(true)
-            sensor.subscribe = jest.fn().mockResolvedValue(true)
+            sensor.isConnected = ()=>true
+            sensor.peripheral.subscribeSelected = jest.fn().mockResolvedValue(true)
             sensor.pair = jest.fn( async ()=>{ sensor.onResponse(rideOn); sensor.onResponse(reply); return true })
+            return sensor
+        }
 
-            await expect(sensor.requestSide()).resolves.toBe('left')
+        test('requestSide() connects, asks and returns the reported side', async () => {
+            await expect(requestingSensor().requestSide()).resolves.toBe('left')
+        })
+
+        // the right half stops sending its buttons once it is told to stop notifying them
+        test('requestSide() subscribes the replies only, never the buttons', async () => {
+            const sensor = requestingSensor()
+
+            await sensor.requestSide()
+
+            expect(sensor.peripheral.subscribeSelected).toHaveBeenCalledTimes(1)
+            expect(sensor.peripheral.subscribeSelected).toHaveBeenCalledWith(
+                ['00000004-19ca-4651-86e5-fa29dcdd09d1'], expect.any(Function))
         })
 
         test('requestSide() returns nothing if the controller cannot be reached', async () => {

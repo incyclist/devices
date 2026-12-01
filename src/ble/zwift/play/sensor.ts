@@ -4,7 +4,7 @@ import { ClickKeyPadStatus, DeviceDataEnvelope, DeviceInformationContent, Device
 import { TBleSensor } from "../../base/sensor.js";
 import { sleep } from "../../../utils/utils.js";
 import { BleProtocol, BleTwinSide, IBlePeripheral  } from "../../types.js";
-import { getSideFromDeviceInfo } from "./twin.js";
+import { getSideFromDeviceInfo, getTypeFromDeviceInfo, isZwiftTwinModel } from "./twin.js";
 import { beautifyUUID, fullUUID  } from "../../utils.js";
 import { EventEmitter } from "node:events";
 import { BindingsFactory } from "../../../bindings/index.js";
@@ -41,6 +41,11 @@ type PendingMeasurement = {
     buffer: Buffer
     timer: ReturnType<typeof setTimeout>
 }
+
+// button presses and heartbeat
+const MEASUREMENT_CHARACTERISTIC = '00000002-19ca-4651-86e5-fa29dcdd09d1'
+// replies to commands
+const RESPONSE_CHARACTERISTIC = '00000004-19ca-4651-86e5-fa29dcdd09d1'
 
 export class BleZwiftPlaySensor extends TBleSensor {
     static readonly profile:LegacyProfile  = 'Controller'
@@ -197,7 +202,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
     }
 
     protected getRequiredCharacteristics():Array<string> {
-        return ['00000002-19ca-4651-86e5-fa29dcdd09d1','00000004-19ca-4651-86e5-fa29dcdd09d1']
+        return [MEASUREMENT_CHARACTERISTIC, RESPONSE_CHARACTERISTIC]
     }
 
     getDeviceType():DeviceType {
@@ -253,8 +258,15 @@ export class BleZwiftPlaySensor extends TBleSensor {
      */
     async requestSide():Promise<BleTwinSide|undefined> {
         const info = new Promise<DeviceInformationContent>( done => this.once('hub-device-info', done))
-        const ready = await this.startSensor() && await this.subscribe() && await this.pair()
+        const ready = await this.startSensor() && await this.subscribeResponses() && await this.pair()
         return ready ? getSideFromDeviceInfo(await info) : undefined
+    }
+
+    // The buttons are deliberately not subscribed: the right half of a controller stops sending them - also to the
+    // left half - once it is told to stop notifying them, which happens when this sensor is stopped
+    protected async subscribeResponses():Promise<boolean> {
+        const res = await this.peripheral.subscribeSelected([RESPONSE_CHARACTERISTIC], this.onDataHandler)
+        return this.onSubscribeResult(res)
     }
 
     async requestDataUpdate( dataId:number) {
@@ -693,6 +705,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
                 this.emit('hub-device-info', deviceInfo)
                 this.logEvent({message:'hub device info update', deviceInfo})
                 this.logControllerInfo(deviceInfo)
+                this.reportSide(deviceInfo)
             }
             else if (messageType>=512 && messageType<526) {
                 const si = DeviceSettings.fromBinary(payload)
@@ -838,6 +851,17 @@ export class BleZwiftPlaySensor extends TBleSensor {
         }
 
 
+    }
+
+    // A half which is connected before it has been asked for its side reports it here. A side of undefined means that
+    // the controller has reported a type which is not one of a half
+    protected reportSide(info:DeviceInformationContent):void {
+        if (this.isFM || getTypeFromDeviceInfo(info)===undefined)
+            return
+
+        const {name,address,id} = this.peripheral?.getInfo()??{}
+        if (isZwiftTwinModel(name))
+            this.emit('twin-side', {address, id, side:getSideFromDeviceInfo(info)})
     }
 
     // Controllers report their device type (and serial number, which starts with it) on request. That tells the side
