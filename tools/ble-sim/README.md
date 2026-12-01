@@ -27,7 +27,7 @@ One process runs all pods and takes the key presses. Each pod needs its own adap
 | Option | Meaning |
 |---|---|
 | `--left-hci <n>`, `--right-hci <n>` | adapters of the two pods of a Click v2 |
-| `--right-mode silent\|keys` | right pod: sends nothing after the handshake (default, observed in the field), or sends its own buttons |
+| `--right-mode keys\|silent` | right pod: sends its own buttons (default, observed on a Zwift Ride), or nothing after the handshake (observed on one Click v2) |
 | `--v1` | first generation Click on the adapter given with `--hci` |
 | `--lock-after <s>` | stop sending buttons this long after a central connected, the link stays up |
 
@@ -43,10 +43,10 @@ A single keystroke presses a button. A terminal reports no key release, so the s
 | `a` `b` `y` `z` | right pod action buttons |
 | `h`, then a button key | long press (1.5 s) |
 | `l` | lock / unlock the pod |
-| `Tab` | send the right side buttons from the other pod (`--right-mode keys`) |
 | `s` `?` `q` | status, help, quit |
 
-As on real hardware, the left pod sends the buttons of both sides. A first generation Click only has `+` and `-`.
+The left pod sends the buttons of both sides, the right pod only its own (as observed on a Zwift Ride). A button is
+sent by every connected pod which has it. A first generation Click only has `+` and `-`.
 
 Over SSH use `ssh -t`, so the keystrokes arrive. Without a terminal (a pipe) the simulator takes text lines instead,
 e.g. `+`, `up`, `hold -`, `lock`, `quit`, and quits when the input is closed.
@@ -58,7 +58,8 @@ e.g. `+`, `up`, `hold -`, `lock`, `quit`, and quits when the input is closed.
 | Advertisement | name `Zwift Click`, service `FC82` (v1: `00000001-19ca-…`), manufacturer data of company `0x094A` with device type `0x0B` left, `0x0A` right, `0x09` v1 |
 | Characteristics | `00000002` notify (buttons, keep alive), `00000003` write without response, `00000004` read + indicate |
 | Handshake | answers `RideOn` and logs the bytes appended to it |
-| Keep alive | once a second after the handshake |
+| Heartbeat | every 5 s after the handshake |
+| Information request | `00 08 00` is answered on `00000004` with name, serial number and device type |
 
 The adapter's alias is set to `Zwift Click` while the simulator runs, because a central may replace the advertised
 name with the GAP device name. It is restored on exit (after a `kill -9`: `bluetoothctl system-alias <old name>`).
@@ -114,6 +115,10 @@ node e2e/central.js --sim-hci 1 --central-hci 0   # trainer only; needs a second
 ```
 
 ## Other programs' GATT services (PipeWire's BLE-MIDI server)
+
+This applies to **both machines**: the one running the simulator, and a Linux machine running the app under test.
+BlueZ on the simulator's side also reads the services of the central, so a BLE-MIDI server there drops the link too
+("MIDI I/O: Failed to read initial request" in the Bluetooth log of the simulator's machine).
 
 BlueZ serves **all** GATT applications registered on the adapter, not just the simulator's. A recent PipeWire /
 WirePlumber (`bluez-midi.lua`) registers a *BLE-MIDI* service (`03b80e5a-ede8-4b33-a751-6ce34ec4c700`) whose

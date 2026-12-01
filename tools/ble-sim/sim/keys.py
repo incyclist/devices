@@ -6,12 +6,12 @@ import re
 
 BUTTON_KEYS = {'-': 'minus', '+': 'plus', '=': 'plus', 'a': 'a', 'b': 'b', 'y': 'y', 'z': 'z'}
 ARROW_KEYS = {'A': 'up', 'B': 'down', 'C': 'right', 'D': 'left'}
-COMMAND_KEYS = {'l': 'lock', 's': 'status', '?': 'help', 'q': 'quit', '\t': 'switch'}
+COMMAND_KEYS = {'l': 'lock', 's': 'status', '?': 'help', 'q': 'quit'}
 HOLD_KEY = 'h'
 
 LINE_BUTTONS = {**{b: b for b in ('up', 'down', 'left', 'right', 'a', 'b', 'y', 'z', 'plus', 'minus')},
                 '+': 'plus', '-': 'minus'}
-LINE_COMMANDS = ('lock', 'status', 'help', 'quit', 'switch')
+LINE_COMMANDS = ('lock', 'status', 'help', 'quit')
 
 # an escape sequence (arrow keys: ESC [ A or ESC O A) or any single character
 _TOKEN = re.compile(r'\x1b(?:\[[0-9;]*[A-Za-z~]|O[A-Za-z])|.', re.DOTALL)
@@ -22,7 +22,6 @@ HELP = """keys:  arrows      left pod d-pad
        a b y z     right pod action buttons
        h, then key long press (1.5 s)
        l           lock / unlock the pod
-       Tab         send the right side buttons from the other pod (--right-mode keys)
        s  ?  q     status, help, quit"""
 
 

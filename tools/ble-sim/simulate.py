@@ -10,7 +10,7 @@ Trainer / HRM that behaves like a healthy device until it "stalls":
 
 Zwift Click controllers, buttons are pressed with single keystrokes ("?" shows them):
 
-  python3 simulate.py --profile click --left-hci N [--right-hci M] [--right-mode silent|keys] [--lock-after SECONDS]
+  python3 simulate.py --profile click --left-hci N [--right-hci M] [--right-mode keys|silent] [--lock-after SECONDS]
   python3 simulate.py --profile click --v1 --hci N
 
 Uses BlueZ (bluetoothd must be running); no root needed if your user may use the Bluetooth D-Bus API.
@@ -56,8 +56,8 @@ def parse_args(argv=None):
     click = p.add_argument_group('profile click')
     click.add_argument('--left-hci', type=int, dest='left_hci', help='adapter of the left pod of a Click v2')
     click.add_argument('--right-hci', type=int, dest='right_hci', help='adapter of the right pod of a Click v2')
-    click.add_argument('--right-mode', choices=RIGHT_MODES, default='silent', dest='right_mode',
-                       help='right pod: "silent" after the handshake (default), or sends its own buttons')
+    click.add_argument('--right-mode', choices=RIGHT_MODES, default='keys', dest='right_mode',
+                       help='right pod: sends its own buttons (default), or is "silent" after the handshake')
     click.add_argument('--v1', action='store_true', help='first generation Click on the adapter given with --hci')
     click.add_argument('--lock-after', type=float, dest='lock_after',
                        help='stop sending buttons this long after a central connected')

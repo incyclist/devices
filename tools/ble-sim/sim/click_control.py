@@ -1,5 +1,4 @@
 """Applies console actions to the simulated pods. No Bluetooth: the link to a pod and the timer are injected."""
-from sim.click import RIGHT_BUTTONS
 from sim.keys import HELP
 
 PRESS_S = 0.15
@@ -35,8 +34,6 @@ class ClickController:
         self.links = links
         self.schedule = schedule
         self.log = log
-        # the pod that sends the buttons of the right side: the left one forwards them, as on real hardware
-        self.right_sender = next((k for k in ('v1', 'left', 'right') if k in links), None)
 
     def handle(self, action) -> bool:
         """@return False if the simulator should quit"""
@@ -55,29 +52,29 @@ class ClickController:
             self.status()
         elif action[1] == 'lock':
             self.toggle_lock()
-        elif action[1] == 'switch':
-            self.switch()
         return True
 
-    def sender_for(self, button):
-        if 'v1' in self.links:
-            return 'v1'
-        if button in RIGHT_BUTTONS:
-            return self.right_sender
-        return 'left' if 'left' in self.links else None
-
     def press(self, button, long=False):
-        kind = self.sender_for(button)
-        link = self.links.get(kind)
-        if not link or button not in link.pod.buttons:
+        """A button is sent by every connected pod which has it: the right pod sends its own buttons, the left one
+        forwards them. Which of the two the app listens to does not matter then."""
+        candidates = {kind: link for kind, link in self.links.items() if button in link.pod.buttons}
+        if not candidates:
             self.log(f'"{button}" not sent: no simulated pod has this button')
             return
-        reason = link.blocked_reason()
-        if not reason and button in link.pod.pressed:
-            reason = 'still pressed'
-        if reason:
-            self.log(f'{kind} pod: "{button}" not sent: {reason}')
-            return
+        blocked = {}
+        for kind, link in candidates.items():
+            reason = link.blocked_reason()
+            if not reason and button in link.pod.pressed:
+                reason = 'still pressed'
+            if reason:
+                blocked[kind] = reason
+            else:
+                self._send_press(kind, link, button, long)
+        if len(blocked) == len(candidates):
+            for kind, reason in blocked.items():
+                self.log(f'{kind} pod: "{button}" not sent: {reason}')
+
+    def _send_press(self, kind, link, button, long):
         duration = LONG_PRESS_S if long else PRESS_S
         data = link.pod.press(button)
         link.send(data)
@@ -98,15 +95,8 @@ class ClickController:
         pod.locked = not pod.locked
         self.log(f'{kind} pod: {"locked, buttons are not sent" if pod.locked else "unlocked"}')
 
-    def switch(self):
-        if 'left' not in self.links or 'right' not in self.links:
-            self.log('there is only one pod to send from')
-            return
-        self.right_sender = 'right' if self.right_sender == 'left' else 'left'
-        self.log(f'right side buttons are now sent by the {self.right_sender} pod')
-
     def tick(self):
-        """Call once a second: keep alive and automatic lock."""
+        """Call once a second: heartbeat and automatic lock."""
         for kind, link in self.links.items():
             if link.pod.tick():
                 self.log(f'{kind} pod: locked (--lock-after)')
@@ -117,5 +107,3 @@ class ClickController:
     def status(self):
         for kind, link in self.links.items():
             self.log(f'{kind} pod: {link.blocked_reason() or "ready"}')
-        if 'left' in self.links and 'right' in self.links:
-            self.log(f'right side buttons are sent by the {self.right_sender} pod')

@@ -15,9 +15,13 @@ CHAR_COMMAND = '00000003-19ca-4651-86e5-fa29dcdd09d1'        # write without res
 CHAR_RESPONSE = '00000004-19ca-4651-86e5-fa29dcdd09d1'       # read, indicate: answer to the handshake
 
 RIDE_ON = b'RideOn'
+# type 0x00 + request for data id 0: the controller reports its name, serial number and device type
+INFO_REQUEST = bytes([0x00, 0x08, 0x00])
+HEARTBEAT_S = 5.0    # interval observed on a Zwift Ride
 
 MSG_PING = 0x19
 MSG_RIDE_KEYPAD = 0x23
+MSG_DEVICE_INFO = 0x3C
 MSG_CLICK_BUTTONS = 0x37
 
 # device type byte of the manufacturer data
@@ -68,18 +72,32 @@ def ping() -> bytes:
     return bytes([MSG_PING, 0x10, 0x00])
 
 
+def _field(number: int, value) -> bytes:
+    """A protobuf field: a number, or bytes / a nested message."""
+    if isinstance(value, int):
+        return varint(number << 3) + varint(value)
+    return varint(number << 3 | 2) + varint(len(value)) + value
+
+
+def device_info(device_type: int, serial: str, name: str = LOCAL_NAME) -> bytes:
+    """Answer to the information request, laid out as a Zwift Ride sends it (field 10 = device type)."""
+    content = (_field(1, 513) + _field(3, name.encode()) + _field(6, f'{device_type:02X}-{serial}'.encode())
+               + _field(7, b'B.0') + _field(10, device_type))
+    return bytes([MSG_DEVICE_INFO]) + _field(1, 0) + _field(2, _field(1, content))
+
+
 class ClickPod:
     """
     State of one pod.
 
     @param kind       'left', 'right' or 'v1'
-    @param right_mode only for the right pod. 'silent': answers the handshake and sends nothing afterwards (observed in
-                      the field). 'keys': sends its own buttons
+    @param right_mode only for the right pod. 'keys': sends its own buttons (observed on a Zwift Ride). 'silent':
+                      answers the handshake and sends nothing afterwards (observed on one Click v2)
     @param lock_after seconds after a central connected after which the pod stops sending buttons (the link stays up)
     @param unit       the two bytes which follow the device type in the manufacturer data
     """
 
-    def __init__(self, kind, right_mode='silent', lock_after=None, unit=None, now=time.monotonic):
+    def __init__(self, kind, right_mode='keys', lock_after=None, unit=None, now=time.monotonic):
         if kind not in DEVICE_TYPES:
             raise ValueError(f"unknown pod '{kind}'")
         if right_mode not in RIGHT_MODES:
@@ -118,6 +136,7 @@ class ClickPod:
     def disconnected(self):
         self.ts_connected = None
         self.handshake_done = False
+        self.ts_heartbeat = None
         self.locked = False
         self.auto_locked = False
         self.pressed = set()
@@ -127,9 +146,15 @@ class ClickPod:
         if data.startswith(RIDE_ON):
             self.connected()
             self.handshake_done = True
+            self.ts_heartbeat = self.now()
             extension = data[len(RIDE_ON):]
             suffix = f' + {extension.hex(" ")}' if extension else ' (plain)'
             return RIDE_ON, f'handshake received: RideOn{suffix}'
+        if data == INFO_REQUEST:
+            if self.silent:
+                return None, 'information request received, a silent pod does not answer'
+            answer = device_info(DEVICE_TYPES[self.kind], f'SIM{DEVICE_TYPES[self.kind]:02X}')
+            return answer, 'information request received'
         return None, f'write ignored: {data.hex()}'
 
     def tick(self) -> bool:
@@ -143,9 +168,13 @@ class ClickPod:
         return True
 
     def keep_alive(self):
-        """@return the keep alive message, or None if the pod does not send anything at the moment."""
+        """Call regularly. @return the heartbeat if one is due now, otherwise None."""
         if self.silent or not self.handshake_done:
             return None
+        # the tolerance keeps a timer which fires a little early from delaying the heartbeat by a whole tick
+        if self.now() - self.ts_heartbeat < HEARTBEAT_S - 0.1:
+            return None
+        self.ts_heartbeat = self.now()
         return ping()
 
     def blocked_reason(self):
