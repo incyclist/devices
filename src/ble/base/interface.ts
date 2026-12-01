@@ -651,7 +651,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         // The native scan is stopped unconditionally: isDiscovering() reflects the discover task,
         // which can be out of sync with the binding, and skipping the stop in that case would
         // leave the native scan running for the rest of the process lifetime.
-        this.discoverTask?.stop()
+        this.discoverTask?.stop().catch( err=> this.logError(err,'stopPeripheralScan') )
 
         ble.off('discover',this.onDiscovered )
 
@@ -1142,7 +1142,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         this.logError(err as Error,'BLE connect')
     }
 
-    protected async onConnected() {
+    protected onConnected():void {
         if (this.isConnected() )
             return;
 
@@ -1155,7 +1155,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
             this.getBinding()?.on('error', this.onError.bind(this));
 
             this.logEvent({ message: 'BLE connected' });
-            this.startPeripheralScan()
+            this.startPeripheralScan().catch( err=> this.logError(err,'discover') )
         }
         catch(err) {
             console.log('# BLE onConnected error',err)
@@ -1195,8 +1195,8 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
             if ( this.isDisconnecting()) {
                 await this.disconnectTask.getPromise()        
             }
-            this.connectInternal()
-  
+            this.connectInternal().catch( err=> this.logError(err,'BLE state change') )
+
         }
     }
 

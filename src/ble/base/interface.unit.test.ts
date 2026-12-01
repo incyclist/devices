@@ -109,7 +109,7 @@ describe('BleInterface', () => {
             }
             iface.getBinding = jest.fn().mockReturnValue(mocks.binding)
             iface.getConnectTimeout = jest.fn().mockReturnValue(100)
-            mocks.startPeripheralScan = iface.startPeripheralScan = jest.fn()
+            mocks.startPeripheralScan = iface.startPeripheralScan = jest.fn().mockResolvedValue(undefined)
             iface.getAdapterFactory = jest.fn().mockReturnValue({ getAllSupportedServices:jest.fn().mockReturnValue(expected)})
         }
         const cleanupMocks = () => {

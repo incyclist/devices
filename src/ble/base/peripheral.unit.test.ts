@@ -308,6 +308,16 @@ describe('BlePeripheral', () => {
             expect(c.listenerCount('data')).toBe(0)
         })
 
+        test('a failing subscribe rejects the write without sending any data', async () => {
+            const { p, c } = setup()
+            p.subscribe = vi.fn().mockRejectedValue(new Error('subscribe failed'))
+            c.write = vi.fn()
+
+            await expect(p.write(CP, Buffer.from([0x00]))).rejects.toThrow('subscribe failed')
+            expect(c.write).not.toHaveBeenCalled()
+            expect(c.listenerCount('data')).toBe(0)
+        })
+
         test('an abandoned/timed-out write (aborted via signal) does not leave a dangling listener', async () => {
             const { p, c } = setup()
 

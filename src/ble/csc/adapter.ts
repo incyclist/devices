@@ -111,6 +111,7 @@ export class BleCSCAdapter extends BleAdapter<CSCData,BleCyclingSpeedCadenceDevi
         try { 
             const wc = this.getCyclingMode().getSetting('wc')  // setting is in mm
             this.getSensor().setWheelCircumference( wc / 1000)
+                .catch( err => this.logEvent({message:'error',fn:'setWheelCircumference', error:err.message}))
         }
         catch { /*ignore */}
     }

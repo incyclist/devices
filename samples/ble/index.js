@@ -207,7 +207,7 @@ const  main = async(props = {})=> {
 
 const onAppExitRequest = async()=> {
     console.log(new Date().toISOString(),'> exit requested')
-    onAppExit()
+    await onAppExit()
 }
 
 const onAppExit = async()=> { 
