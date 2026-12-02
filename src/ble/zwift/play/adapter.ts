@@ -4,7 +4,7 @@ import { LegacyProfile } from '../../../antv2/types.js';
 import BleAdapter from '../../base/adapter.js';
 import { BleZwiftPlaySensor } from './sensor.js';
 import { DeviceProperties, IAdapter, IncyclistAdapterData, IncyclistCapability } from '../../../types/index.js';
-import { BleDeviceSettings,  BleTwinHalf, BleTwinSide, IBleInterface, IBlePeripheral } from '../../types.js';
+import { BleDeviceSettings, BleTwinConnectionState, BleTwinHalf, BleTwinHalfState, BleTwinSide, IBleInterface, IBlePeripheral } from '../../types.js';
 import { runWithTimeout, sleep } from '../../../utils/utils.js';
 import { BleAdapterFactory } from '../../factories/adapter-factory.js';
 import { getAddresses } from './twin.js';
@@ -24,7 +24,6 @@ const HALF_SILENCE_TIMEOUT = 30000
 
 type ReportedKey = { key:string, sensor:BleZwiftPlaySensor, timestamp:number }
 
-const SIDE_LABELS:Record<BleTwinSide,string> = { left:'L', right:'R' }
 const SIDES:BleTwinSide[] = ['left','right']
 
 
@@ -49,6 +48,8 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
     protected halfFailure?:string
     // keys reported by one half, for which the copy of the other half has not arrived
     protected reportedKeys:ReportedKey[] = []
+    protected lastTwinState?:string
+    protected onHalfDisconnected = ()=> { this.updateTwinState() }
 
     constructor( settings:BleDeviceSettings, props?:DeviceProperties) {
         super(settings,props);
@@ -94,6 +95,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
             // the second half is optional, the start does not wait for it
             if (connected)
                 void this.connectOtherHalf()
+            this.updateTwinState()
             return connected
         })
     }
@@ -153,8 +155,10 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
                 .finally( ()=> { 
                     if (this.partnerPromise===promise)
                         this.partnerPromise = undefined 
+                    this.updateTwinState()
                 })
             this.partnerPromise = promise
+            this.updateTwinState()
         }
         return this.partnerPromise
     }
@@ -275,6 +279,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
     protected onHalfMessage(sensor:BleZwiftPlaySensor):void {
         const now = Date.now()
         this.lastMessages.set(sensor, now)
+        this.updateTwinState()
 
         if (!this.isStarted() || this.isStarting() || this.partnerPromise!==undefined || !this.hasTwoCandidates())
             return
@@ -332,6 +337,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
         const partner = this.partner
         this.partner = undefined
         await this.releaseSensor(partner)
+        this.updateTwinState()
     }
 
     async restart(pause?:number):Promise<boolean> {
@@ -427,7 +433,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
         
         if (!this.isEqual(adapter.settings as BleDeviceSettings))
             return false
-        // the name of a controller with two halves changes with the halves which are found
+        // an entry with both halves is the same device as any entry which shares one of its addresses, whatever name that has
         return this.hasBothHalves() || this.getUniqueName()===adapter.getUniqueName()
     }
 
@@ -480,6 +486,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
 
     protected ignore(sensor:BleZwiftPlaySensor):void {
         sensor.off('data', this.onDeviceDataHandler)
+        sensor.off('disconnected', this.onHalfDisconnected)
         const handler = this.keyHandlers.get(sensor)
         if (handler)
             sensor.off('key-pressed', handler)
@@ -510,6 +517,9 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
         const handler = () => { this.onHalfMessage(sensor) }
         this.messageHandlers.set(sensor, handler)
         sensor.on('data', handler)
+
+        sensor.off('disconnected', this.onHalfDisconnected)
+        sensor.on('disconnected', this.onHalfDisconnected)
     }
 
     protected forwardKeyPressed():void {
@@ -558,26 +568,67 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
     getName(): string {
         
         const settings:BleDeviceSettings = this.settings as BleDeviceSettings
-        let name = settings.name
-        if (settings.name==='Zwift-Ride') {
-            if (this.device.getDeviceType()==='ride-left') name = name + '-L'
-            if (this.device.getDeviceType()==='ride-right') name = name + '-R'
-        }
+        const name = settings.name
         const id = (settings.id ?? settings.address ?? '').replace(/[:\-.]/g, '')
         const addressHash = id.length > 4 ? id.slice(-4).toUpperCase() : id.toUpperCase() 
-        const label = this.getSideLabel()
-        return label ? `${name} ${addressHash} (${label})` : `${name} ${addressHash}`
+        return `${name} ${addressHash}`
     }
 
-    // L, R or L+R: the halves which are currently found. If none is, those which are known
-    protected getSideLabel():string {
+    /**
+     * The connection state of each half, for a controller of which the side of at least one half is known.
+     * Changes are announced with the event 'twin-state'
+     *
+     * @returns undefined for a controller which does not consist of two halves
+     */
+    getTwinState():BleTwinConnectionState|undefined {
         const {side, halves} = this.getSettings()
-        if (!halves)
-            return side ? SIDE_LABELS[side] : ''
+        if (!halves && !side)
+            return undefined
 
-        const known = SIDES.filter( s=> !!halves[s])
-        const found = known.filter( s=> this.isVisible(halves[s]))
-        return (found.length>0 ? found : known).map( s=> SIDE_LABELS[s]).join('+')
+        return { halves: this.getHalfCandidates().map( half => ({
+            side: this.getSideOfHalf(half),
+            address: half.address,
+            state: this.getHalfState(half)
+        })) }
+    }
+
+    protected getSideOfHalf(half:BleTwinHalf):BleTwinSide|undefined {
+        const {side, halves, address} = this.getSettings()
+        if (halves)
+            return SIDES.find( s => halves[s]?.address===half.address)
+        if (half.address===address)
+            return side
+        // the hint is the other half of a controller of which one half is known
+        return side ? SIDES.find( s => s!==side) : undefined
+    }
+
+    protected getHalfState(half:BleTwinHalf):BleTwinHalfState {
+        const sensor = [this.device, this.partner].find( s => !!s && this.getAddressOf(s)===half.address)
+
+        if (sensor?.isReconnectBusy())
+            return 'connecting'
+        if (sensor?.isConnected())
+            return this.isLost(sensor) ? 'connecting' : 'connected'
+        if (this.isConnecting(half))
+            return 'connecting'
+        return this.isVisible(half) ? 'found' : 'not-found'
+    }
+
+    // the half which is started with the adapter, or the second one while it is being connected
+    protected isConnecting(half:BleTwinHalf):boolean {
+        if (half.address===this.getSensorAddress())
+            return this.isStarting()
+        return this.partnerPromise!==undefined
+    }
+
+    // announces the connection state of the halves, if it has changed
+    protected updateTwinState():void {
+        const state = this.getTwinState()
+        const json = JSON.stringify(state)
+        if (json===this.lastTwinState)
+            return
+        this.lastTwinState = json
+        this.emit('twin-state', state)
     }
 
 

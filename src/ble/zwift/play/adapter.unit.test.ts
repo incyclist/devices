@@ -39,7 +39,7 @@ describe('ZwiftPlayAdapter', () => {
         const createAdapter = (settings:any, visible:string[]=[]) => {
             const found = new Set(visible)
             const waits = new Map<string,(p:any)=>void>()
-            const peripheral = (address:string) => ({getInfo:()=>({address, name:'Zwift Ride'})})
+            const peripheral = (address:string) => ({getInfo:()=>({address, name:'Zwift Ride'}), isConnected:()=>false})
             const ble = {
                 createPeripheralFromSettings: jest.fn( (s:any)=> found.has(s.address) ? peripheral(s.address) : null),
                 waitForPeripheral: jest.fn( (s:any)=> found.has(s.address) ? Promise.resolve(peripheral(s.address)) :
@@ -59,23 +59,151 @@ describe('ZwiftPlayAdapter', () => {
         afterEach( ()=>{ jest.restoreAllMocks(); jest.useRealTimers() })
 
         test.each([
-            [['AA:11','BB:22'], 'Zwift Ride AA11 (L+R)'],
-            [['AA:11'],         'Zwift Ride AA11 (L)'],
-            [['BB:22'],         'Zwift Ride AA11 (R)'],
-            [[],                'Zwift Ride AA11 (L+R)'],
-        ])('visible %s is named %s', (visible, expected) => {
+            [['AA:11','BB:22']],
+            [['AA:11']],
+            [['BB:22']],
+            [[]],
+        ])('the name does not depend on the halves which are visible (%s)', (visible) => {
             const {adapter} = createAdapter(twin(), visible)
-            expect(adapter.getName()).toBe(expected)
+            expect(adapter.getName()).toBe('Zwift Ride AA11')
         })
 
-        test('a single half is named with its side', () => {
+        test('a single half is named after its address only', () => {
             const {adapter} = createAdapter({...base, address:'BB:22', side:'right'})
-            expect(adapter.getUniqueName()).toBe('Zwift Ride BB22 (R)')
+            expect(adapter.getUniqueName()).toBe('Zwift Ride BB22')
         })
 
         test('a controller without a side keeps its name', () => {
             const {adapter} = createAdapter({...base, address:'BB:22'})
             expect(adapter.getName()).toBe('Zwift Ride BB22')
+        })
+
+        describe('twin connection state', () => {
+            // a sensor which is connected to the given address
+            const sensor = (address:string, props:any={}) => ({
+                isConnected: ()=>true, isReconnectBusy: ()=>false, on: jest.fn(), off: jest.fn(),
+                getPeripheral: ()=>({getInfo:()=>({address})}), ...props
+            })
+            const states = (adapter:any) => adapter.getTwinState().halves.map( (h:any) => `${h.side}:${h.state}`)
+
+            test('is not available for a controller which is not known to have two halves', () => {
+                const {adapter} = createAdapter({...base, address:'BB:22'})
+                expect(adapter.getTwinState()).toBeUndefined()
+            })
+
+            test.each([
+                [[],                  ['left:not-found','right:not-found']],
+                [['AA:11'],           ['left:found','right:not-found']],
+                [['AA:11','BB:22'],   ['left:found','right:found']],
+            ])('halves which are not connected: visible %s', (visible, expected) => {
+                const {adapter} = createAdapter(twin(), visible)
+                expect(states(adapter)).toEqual(expected)
+            })
+
+            test('lists the address of each half', () => {
+                const {adapter} = createAdapter(twin())
+                expect(adapter.getTwinState().halves.map( (h:any)=>h.address)).toEqual(['AA:11','BB:22'])
+            })
+
+            test('both halves connected', () => {
+                const {adapter} = createAdapter(twin())
+                adapter.device = sensor('AA:11')
+                adapter.partner = sensor('BB:22')
+                expect(states(adapter)).toEqual(['left:connected','right:connected'])
+            })
+
+            test('the first half is connected and the second one is found', () => {
+                const {adapter} = createAdapter(twin(), ['BB:22'])
+                adapter.device = sensor('AA:11')
+                expect(states(adapter)).toEqual(['left:connected','right:found'])
+            })
+
+            test('the first half is connected and the second one is being connected', () => {
+                const {adapter} = createAdapter(twin(), ['BB:22'])
+                adapter.device = sensor('AA:11')
+                adapter.partnerPromise = new Promise(()=>{})
+                expect(states(adapter)).toEqual(['left:connected','right:connecting'])
+            })
+
+            test('a half which reconnects by itself is connecting', () => {
+                const {adapter} = createAdapter(twin(), ['BB:22'])
+                adapter.device = sensor('AA:11', {isConnected: ()=>false, isReconnectBusy: ()=>true})
+                expect(states(adapter)).toEqual(['left:connecting','right:found'])
+            })
+
+            test('a half which was connected and has lost its link is found again', () => {
+                const {adapter} = createAdapter(twin(), ['AA:11'])
+                adapter.device = sensor('AA:11', {isConnected: ()=>false})
+                adapter.partner = sensor('BB:22')
+                expect(states(adapter)).toEqual(['left:found','right:connected'])
+            })
+
+            test('a half which has sent messages and then went silent is connecting', () => {
+                jest.useFakeTimers()
+                const {adapter} = createAdapter(twin())
+                adapter.device = sensor('AA:11')
+                adapter.partner = sensor('BB:22')
+                adapter.lastMessages.set(adapter.partner, Date.now())
+                jest.advanceTimersByTime(31000)
+                adapter.lastMessages.set(adapter.device, Date.now())
+
+                expect(states(adapter)).toEqual(['left:connected','right:connecting'])
+            })
+
+            test('a half which has never sent anything stays connected', () => {
+                jest.useFakeTimers()
+                const {adapter} = createAdapter(twin())
+                adapter.device = sensor('AA:11')
+                adapter.partner = sensor('BB:22')
+                jest.advanceTimersByTime(60000)
+                expect(states(adapter)).toEqual(['left:connected','right:connected'])
+            })
+
+            test('the start of the first half is connecting', () => {
+                const {adapter} = createAdapter(twin(), ['AA:11'])
+                adapter.isStarting = ()=>true
+                expect(states(adapter)).toEqual(['left:connecting','right:not-found'])
+            })
+
+            test('a single half with a hint for the other one', () => {
+                const {adapter} = createAdapter({...base, address:'BB:22', side:'right'}, ['AA:11'])
+                adapter.setPartnerHint({address:'AA:11'})
+                expect(states(adapter)).toEqual(['left:found','right:not-found'])
+            })
+
+            test('a single half without a hint lists only itself', () => {
+                const {adapter} = createAdapter({...base, address:'BB:22', side:'right'}, ['BB:22'])
+                expect(states(adapter)).toEqual(['right:found'])
+            })
+
+            test('a change is announced once', () => {
+                const {adapter} = createAdapter(twin(), ['AA:11'])
+                const listener = jest.fn()
+                adapter.on('twin-state', listener)
+
+                adapter.updateTwinState()
+                adapter.updateTwinState()
+                adapter.device = sensor('AA:11')
+                adapter.updateTwinState()
+
+                expect(listener).toHaveBeenCalledTimes(2)
+                expect(listener.mock.calls[1][0].halves[0].state).toBe('connected')
+            })
+
+            test('the loss of a link is announced', () => {
+                const {adapter} = createAdapter(twin(), ['AA:11'])
+                const connected = sensor('AA:11')
+                adapter.device = connected
+                adapter.updateTwinState()
+                const listener = jest.fn()
+                adapter.on('twin-state', listener)
+
+                connected.isConnected = ()=>false
+                adapter.onHalfDisconnected()
+
+                expect(listener).toHaveBeenCalledTimes(1)
+                expect(listener.mock.calls[0][0].halves[0].state).toBe('found')
+            })
         })
 
         test('is the same device as either of its halves', () => {
