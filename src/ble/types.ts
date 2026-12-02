@@ -123,6 +123,26 @@ export interface BleTwinHalf {
     id?: string
 }
 
+/**
+ * - connected:  the link is up
+ * - connecting: the link is being set up, or is silent and about to be set up again
+ * - found:      switched on and in range, but no link
+ * - not-found:  not seen
+ */
+export type BleTwinHalfState = 'connected'|'connecting'|'found'|'not-found'
+
+export interface BleTwinHalfStatus {
+    /** undefined as long as the side of the half is not known */
+    side?: BleTwinSide
+    address: string
+    state: BleTwinHalfState
+}
+
+/** The connection state of each half of a controller with two halves */
+export interface BleTwinConnectionState {
+    halves: BleTwinHalfStatus[]
+}
+
 export interface BleDeviceSettings extends DeviceSettings {
     id?: string;
     protocol: BleProtocol;
