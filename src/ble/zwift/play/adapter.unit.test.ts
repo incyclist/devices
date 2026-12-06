@@ -138,14 +138,14 @@ describe('ZwiftPlayAdapter', () => {
                 expect(states(adapter)).toEqual(['left:found','right:connected'])
             })
 
-            test('a half which has sent messages and then went silent is connecting', () => {
+            test('a half which has sent heartbeats and then went silent is connecting', () => {
                 jest.useFakeTimers()
                 const {adapter} = createAdapter(twin())
                 adapter.device = sensor('AA:11')
                 adapter.partner = sensor('BB:22')
-                adapter.lastMessages.set(adapter.partner, Date.now())
+                adapter.lastHeartbeats.set(adapter.partner, Date.now())
                 jest.advanceTimersByTime(31000)
-                adapter.lastMessages.set(adapter.device, Date.now())
+                adapter.lastHeartbeats.set(adapter.device, Date.now())
 
                 expect(states(adapter)).toEqual(['left:connected','right:connecting'])
             })
@@ -157,6 +157,82 @@ describe('ZwiftPlayAdapter', () => {
                 adapter.partner = sensor('BB:22')
                 jest.advanceTimersByTime(60000)
                 expect(states(adapter)).toEqual(['left:connected','right:connected'])
+            })
+
+            describe('health of a half which does not send heartbeats', () => {
+                const setup = () => {
+                    jest.useFakeTimers()
+                    const {adapter} = createAdapter(twin())
+                    adapter.device = sensor('AA:11', {probe: jest.fn().mockResolvedValue(true)})
+                    adapter.partner = sensor('BB:22', {probe: jest.fn().mockResolvedValue(true)})
+                    adapter.isStarted = ()=>true
+                    adapter.lastHeartbeats.set(adapter.device, Date.now())
+                    return adapter
+                }
+
+                test('stays connected while it is idle', () => {
+                    const adapter = setup()
+                    jest.advanceTimersByTime(10*60000)
+                    adapter.lastHeartbeats.set(adapter.device, Date.now())
+                    expect(adapter.isLost(adapter.partner)).toBe(false)
+                })
+
+                test('is asked when it has shown no sign of life, and stays connected if it answers', async () => {
+                    const adapter = setup()
+                    jest.advanceTimersByTime(61000)
+                    adapter.lastHeartbeats.set(adapter.device, Date.now())
+                    await adapter.probeHalves()
+
+                    expect(adapter.partner.probe).toHaveBeenCalledTimes(1)
+                    expect(adapter.isLost(adapter.partner)).toBe(false)
+                    // answered just now
+                    await adapter.probeHalves()
+                    expect(adapter.partner.probe).toHaveBeenCalledTimes(1)
+                })
+
+                test('a half which sends heartbeats is not asked', async () => {
+                    const adapter = setup()
+                    jest.advanceTimersByTime(61000)
+                    adapter.lastHeartbeats.set(adapter.device, Date.now())
+                    await adapter.probeHalves()
+                    expect(adapter.device.probe).not.toHaveBeenCalled()
+                })
+
+                test('is lost after two requests without an answer', async () => {
+                    const adapter = setup()
+                    adapter.partner.probe.mockResolvedValue(false)
+                    adapter.connectOtherHalf = jest.fn()
+
+                    jest.advanceTimersByTime(61000)
+                    adapter.lastHeartbeats.set(adapter.device, Date.now())
+                    await adapter.probeHalves()
+                    expect(adapter.isLost(adapter.partner)).toBe(false)
+                    expect(adapter.connectOtherHalf).not.toHaveBeenCalled()
+
+                    jest.advanceTimersByTime(61000)
+                    adapter.lastHeartbeats.set(adapter.device, Date.now())
+                    await adapter.probeHalves()
+                    expect(adapter.isLost(adapter.partner)).toBe(true)
+                    expect(adapter.connectOtherHalf).toHaveBeenCalledTimes(1)
+                })
+
+                test('a button press clears the failed requests', async () => {
+                    const adapter = setup()
+                    adapter.partner.probe.mockResolvedValue(false)
+                    jest.advanceTimersByTime(61000)
+                    adapter.lastHeartbeats.set(adapter.device, Date.now())
+                    await adapter.probeHalves()
+                    expect(adapter.probeFailures.get(adapter.partner)).toBe(1)
+
+                    adapter.markAlive(adapter.partner)
+                    expect(adapter.probeFailures.get(adapter.partner)).toBeUndefined()
+                })
+
+                test('is lost when it is not connected', () => {
+                    const adapter = setup()
+                    adapter.partner = sensor('BB:22', {isConnected: ()=>false})
+                    expect(adapter.isLost(adapter.partner)).toBe(true)
+                })
             })
 
             test('the start of the first half is connecting', () => {
