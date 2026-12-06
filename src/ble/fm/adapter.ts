@@ -32,6 +32,7 @@ export default class BleFmAdapter extends BleAdapter<IndoorBikeData,BleFitnessMa
     protected promiseSendUpdate: Promise<UpdateRequest|void>|undefined
     protected zwiftPlay: BleZwiftPlaySensor|undefined
     protected isHubInitialized: boolean = false
+    protected hubNotApplied: boolean = false
     protected setSlopeSkippedLogged: boolean = false
 
     constructor( settings:BleDeviceSettings, props?:BleDeviceProperties) {
@@ -67,6 +68,10 @@ export default class BleFmAdapter extends BleAdapter<IndoorBikeData,BleFitnessMa
 
     supportsVirtualShifting(): boolean {
         if (!this.getFeatureToggle().has('VirtualShifting'))
+            return false
+
+        // the trainer has shown that it does not apply the hub commands: control it via FTMS instead
+        if (this.hubNotApplied)
             return false
 
         return (this.device?.supportsVirtualShifting()??false) || this.supportsVirtualShiftingViaFC82()
@@ -215,7 +220,10 @@ export default class BleFmAdapter extends BleAdapter<IndoorBikeData,BleFitnessMa
             this.logEvent({message:'init virtual shifting', hasSensor: this.zwiftPlay!==undefined})
 
         try {
-            this.zwiftPlay = this.zwiftPlay ?? new BleZwiftPlaySensor( this.device, {logger:this.logger, isTrainer:true})
+            if (!this.zwiftPlay) {
+                this.zwiftPlay = new BleZwiftPlaySensor( this.device, {logger:this.logger, isTrainer:true})
+                this.zwiftPlay.on('hub-not-applied', this.onHubNotApplied.bind(this))
+            }
 
             if ( initHub && this.zwiftPlay && !this.isHubInitialized) {
                 // todo: remove and only init once it is used
@@ -229,6 +237,19 @@ export default class BleFmAdapter extends BleAdapter<IndoorBikeData,BleFitnessMa
             delete this.zwiftPlay
             this.isHubInitialized =false
         }
+    }
+
+    /**
+     * The trainer does not apply the commands sent via the hub service (seen on a Justo 2 after a firmware update).
+     * From now on virtual shifting is not offered by this adapter any more, so that the cycling mode moves from the
+     * hub to simulated shifting ("App only"), which is sent via FTMS
+     */
+    protected onHubNotApplied(info:any) {
+        if (this.hubNotApplied)
+            return
+
+        this.hubNotApplied = true
+        this.logEvent({message:'virtual shifting fallback', from:'hub', to:'simulated', device:this.getName(), ...info})
     }
 
     async restart(pause?:number):Promise<boolean> {

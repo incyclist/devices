@@ -1,5 +1,5 @@
 import { BleZwiftPlaySensor } from './sensor'
-import { RideKeyPadStatus, TrainerResponse } from '../../../proto/zwift_hub'
+import { HubRidingData, RideKeyPadStatus, TrainerResponse } from '../../../proto/zwift_hub'
 import { MockLogger } from '../../../../test/logger'
 
 const buildTrainerResponseMessage = () => {
@@ -367,6 +367,129 @@ describe('BleZwiftPlaySensor', () => {
 
             expect(sensor.initHubService).toHaveBeenCalled()
             expect(sensor.isHubServicePaired).toBe(false)
+        })
+    })
+
+    describe('onRidingData - logging', () => {
+        let sensor: any
+        let logEvent: jest.Mock
+        const frame = (power:number) => Buffer.from(HubRidingData.toBinary({ power, cadence: 90, speedX100: 3000, hR: 0 } as any))
+
+        beforeEach(() => {
+            jest.useFakeTimers()
+            sensor = new BleZwiftPlaySensor({} as any, { logger: MockLogger })
+            logEvent = jest.fn()
+            sensor.logEvent = logEvent
+        })
+        afterEach(() => { jest.useRealTimers() })
+
+        const logged = () => logEvent.mock.calls.filter( c => c[0].message==='riding data received').length
+
+        test('logs the first message', () => {
+            sensor.onRidingData(frame(200))
+            expect(logged()).toBe(1)
+        })
+
+        test('skips a message with the same content as the previous one, if that is less than a second old', () => {
+            sensor.onRidingData(frame(200))
+            jest.advanceTimersByTime(500)
+            sensor.onRidingData(frame(200))
+            expect(logged()).toBe(1)
+        })
+
+        test('logs a message with changed content', () => {
+            sensor.onRidingData(frame(200))
+            jest.advanceTimersByTime(100)
+            sensor.onRidingData(frame(201))
+            expect(logged()).toBe(2)
+        })
+
+        test('logs a message with the same content once the previous log is a second old', () => {
+            sensor.onRidingData(frame(200))
+            jest.advanceTimersByTime(1000)
+            sensor.onRidingData(frame(200))
+            expect(logged()).toBe(2)
+        })
+
+        test('still emits the data for every message', () => {
+            const onData = jest.fn()
+            sensor.on('hub-riding-data', onData)
+            sensor.onRidingData(frame(200))
+            sensor.onRidingData(frame(200))
+            expect(onData).toHaveBeenCalledTimes(2)
+        })
+    })
+
+    describe('Zwift Hub - trainer does not apply the commands', () => {
+        let sensor: any
+        let echoed: (cmd:any) => any
+
+        // a trainer answers the settings request with the values it holds
+        const setup = (answer:(cmd:any)=>any) => {
+            echoed = answer
+            const owner = { getPeripheral: () => ({}), isReconnectBusy: () => false, getReconnectCount: () => 0 }
+            sensor = new BleZwiftPlaySensor(owner as any, { logger: MockLogger, isTrainer: true })
+            sensor.logEvent = jest.fn()
+            sensor.isHubServiceActive = true
+            sensor.isHubPairConfirmed = true
+            sensor.sendHubCommand = jest.fn()
+            sensor.requestDataUpdate = jest.fn().mockImplementation( async()=> {
+                const settings = echoed(sensor.sendHubCommand.mock.calls.at(-1)[0])
+                if (settings) {
+                    sensor.prevHubSettings = settings
+                    sensor.emit('hub-settings', settings)
+                }
+            })
+        }
+
+        const drive = async (values:number[]) => {
+            for (const v of values) {
+                await sensor.setGearRatio(v)
+                await jest.advanceTimersByTimeAsync(2500)
+            }
+        }
+
+        beforeEach(() => { jest.useFakeTimers() })
+        afterEach(() => { jest.useRealTimers() })
+
+        test('reports "not applied" once three different gear ratios have not shown up in the settings',async () => {
+            setup( () => ({ gearRatiox10000: 12345 }) )
+            const notApplied = jest.fn()
+            sensor.on('hub-not-applied', notApplied)
+
+            await drive([1.0, 1.5, 2.0])
+
+            expect(notApplied).toHaveBeenCalledTimes(1)
+            expect(sensor.isHubNotApplied()).toBe(true)
+        })
+
+        test('reports "not applied" if the settings are not answered at all',async () => {
+            setup( () => undefined )
+            await drive([1.0, 1.5, 2.0])
+            expect(sensor.isHubNotApplied()).toBe(true)
+        })
+
+        test('does not report if the settings follow the commands',async () => {
+            setup( (cmd) => ({ gearRatiox10000: cmd.physical?.gearRatioX10000 }) )
+            await drive([1.0, 1.5, 2.0, 2.5])
+            expect(sensor.isHubNotApplied()).toBe(false)
+        })
+
+        test('a command that was applied resets the count',async () => {
+            let n = 0
+            setup( (cmd) => (++n===3 ? { gearRatiox10000: cmd.physical?.gearRatioX10000 } : { gearRatiox10000: 1 }) )
+            await drive([1.0, 1.5, 2.0, 2.5, 3.0])
+            expect(sensor.isHubNotApplied()).toBe(false)
+        })
+
+        test('sends no more hub commands once reported',async () => {
+            setup( () => ({ gearRatiox10000: 1 }) )
+            await drive([1.0, 1.5, 2.0])
+            sensor.sendHubCommand.mockClear()
+
+            await sensor.setGearRatio(3.0)
+
+            expect(sensor.sendHubCommand).not.toHaveBeenCalled()
         })
     })
 

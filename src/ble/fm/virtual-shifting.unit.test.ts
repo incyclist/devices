@@ -116,6 +116,22 @@ describe('virtual shifting via the FC82 service', () => {
         })
     })
 
+    describe('trainer does not apply the hub commands', () => {
+
+        test('virtual shifting is not supported any more and a saved SmartTrainer choice falls back to app only', () => {
+            useFeatureToggle().add('VirtualShiftingFC82')
+            const adapter = createAdapter(TACX_SERVICES, [SYNC_RX])
+            const mode:any = new SmartTrainerCyclingMode(adapter)
+            mode.getSetting = vi.fn().mockReturnValue('SmartTrainer')
+            expect(mode.getVirtualShiftMode()).toBe('Adapter')
+
+            adapter.onHubNotApplied({ field:'gearRatiox10000', sent:10000 })
+
+            expect(adapter.supportsVirtualShifting()).toBe(false)
+            expect(mode.getVirtualShiftMode()).toBe('Simulated')
+        })
+    })
+
     describe('services announced to the BLE binding', () => {
 
         const announced = () => {

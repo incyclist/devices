@@ -42,11 +42,11 @@ exports[`Adv SmartTrainer > statics 2`] = `
     "options": [
       "Disabled",
       {
-        "display": "App only (beta)",
+        "display": "Incyclist",
         "key": "Incyclist",
       },
       {
-        "display": "App + Bike",
+        "display": "Mixed",
         "key": "Mixed",
       },
     ],

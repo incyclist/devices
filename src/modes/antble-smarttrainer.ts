@@ -106,9 +106,9 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
             if (supportsZwift) {            
                 const options = [
                     'Disabled',
-                    { key: 'Incyclist', display:'App only (beta)' },
-                    { key: 'Mixed', display: 'App + Bike' },
-                    { key:'SmartTrainer', display: 'SmartTreiner (beta)' }
+                    { key: 'Incyclist', display:'Incyclist' },
+                    { key: 'Mixed', display: 'Mixed' },
+                    { key: 'SmartTrainer', display: 'SmartTrainer' }
                 ]            
 
                 virtshift = {key:'virtshift', name: 'Virtual Shifting', description: 'Enable virtual shifting', type: CyclingModeProperyType.SingleSelect, options, default: 'Mixed'}
@@ -118,8 +118,8 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
             else {
                 const options= [
                     'Disabled',
-                    { key:'Incyclist', display:'App only (beta)' },
-                    { key: 'Mixed', display: 'App + Bike' }
+                    { key: 'Incyclist', display:'Incyclist' },
+                    { key: 'Mixed', display: 'Mixed' }
                 ] 
                 virtshift = {key:'virtshift', name: 'Virtual Shifting', description: 'Enable virtual shifting', type: CyclingModeProperyType.SingleSelect, options, default: 'Disabled'}
                 config.properties.push( virtshift )
@@ -473,7 +473,8 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
                 return 'Simulated'
             }
             else if (virtshiftMode==='SmartTrainer') {
-                return 'Adapter'
+                // a saved choice must not force the hub if the adapter can't (or no longer can) use it
+                return this.adapter?.supportsVirtualShifting() ? 'Adapter' : 'Simulated'
             }
             else if (virtshiftMode==='Mixed') {
                 return 'SlopeDelta'

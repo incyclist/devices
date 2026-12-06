@@ -30,6 +30,29 @@ describe('BLE-SmartTrainer',()=>{
         })
     })
 
+    describe('getVirtualShiftMode()',()=>{
+
+        const setup = (virtshift:string, supportsVirtualShifting:boolean) => {
+            const cm:any = new SmartTrainerCyclingMode(adapter)
+            cm.getFeatureToogle = jest.fn().mockReturnValue({ has: ()=>true })
+            cm.getSetting = jest.fn().mockReturnValue(virtshift)
+            cm.adapter = { supportsVirtualShifting: ()=>supportsVirtualShifting }
+            return cm
+        }
+
+        test('SmartTrainer uses the adapter if the adapter supports virtual shifting',()=>{
+            expect( setup('SmartTrainer',true).getVirtualShiftMode() ).toBe('Adapter')
+        })
+
+        test('SmartTrainer falls back to app only if the adapter does not support virtual shifting (any more)',()=>{
+            expect( setup('SmartTrainer',false).getVirtualShiftMode() ).toBe('Simulated')
+        })
+
+        test('Mixed is not affected',()=>{
+            expect( setup('Mixed',false).getVirtualShiftMode() ).toBe('SlopeDelta')
+        })
+    })
+
     describe('sendUpdate',()=>{
 
         let cm:SmartTrainerCyclingMode;
