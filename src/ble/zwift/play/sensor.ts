@@ -47,10 +47,18 @@ const MEASUREMENT_CHARACTERISTIC = '00000002-19ca-4651-86e5-fa29dcdd09d1'
 // replies to commands
 const RESPONSE_CHARACTERISTIC = '00000004-19ca-4651-86e5-fa29dcdd09d1'
 
-// how long the settings reported by the trainer are awaited after a command, and how many different values
-// have to be missing in them before the trainer is considered not to apply the hub commands
-const HUB_ECHO_TIMEOUT = 2000
-const HUB_NOT_APPLIED_LIMIT = 3
+// the trainer is considered not to apply the hub commands once this many different values were sent and this many
+// reports came back, all of them 0
+const HUB_FROZEN_MIN_VALUES = 3
+const HUB_FROZEN_MIN_REPORTS = 3
+
+type HubCheckedField = 'inclineX100' | 'gearRatiox10000'
+const HUB_CHECKED_FIELDS:HubCheckedField[] = ['inclineX100','gearRatiox10000']
+type HubCheck = { sent:Set<number>, reports:number, nonZeroReported:boolean }
+const newHubChecks = ():Record<HubCheckedField,HubCheck> => ({
+    inclineX100: { sent:new Set(), reports:0, nonZeroReported:false },
+    gearRatiox10000: { sent:new Set(), reports:0, nonZeroReported:false }
+})
 
 export class BleZwiftPlaySensor extends TBleSensor {
     static readonly profile:LegacyProfile  = 'Controller'
@@ -87,7 +95,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
     protected prevRidingDataKey: string|undefined
     protected tsLastRidingDataLog: number|undefined
     protected hubNotApplied = false
-    protected hubNotAppliedValues = new Set<string>()
+    protected hubChecks = newHubChecks()
 
     protected pendingMeasurement: PendingMeasurement|undefined
     protected measurementReassemblyErrorLogged: boolean = false
@@ -320,11 +328,10 @@ export class BleZwiftPlaySensor extends TBleSensor {
                 simulation.windx100 = windx100
             }
 
-            const echo = this.waitForHubSettings()
             await this.sendHubCommand( {simulation})
-            await this.requestDataUpdate(512)
             if (simulation.inclineX100!==undefined)
-                void this.checkHubApplied(echo, 'inclineX100', simulation.inclineX100)
+                this.registerHubValue('inclineX100', simulation.inclineX100)
+            await this.requestDataUpdate(512)
         }
         catch(err) {
             // a command queued just before a pairing-group abort can still reach write() a
@@ -373,11 +380,10 @@ export class BleZwiftPlaySensor extends TBleSensor {
                 return
             }
 
-            const echo = this.waitForHubSettings()
             await this.sendHubCommand( {physical})
-            await this.requestDataUpdate(512)
             if (physical.gearRatioX10000!==undefined)
-                void this.checkHubApplied(echo, 'gearRatiox10000', physical.gearRatioX10000)
+                this.registerHubValue('gearRatiox10000', physical.gearRatioX10000)
+            await this.requestDataUpdate(512)
         }
         catch(err) {
             const message = (this.stopRequested || this.isReconnectBusy()) ? 'warning' : 'error'
@@ -391,49 +397,45 @@ export class BleZwiftPlaySensor extends TBleSensor {
 
     /**
      * Some trainers (seen on a Justo 2 after a firmware update) accept the hub commands without applying them:
-     * the settings they report never change. After a few commands with different values that did not show up in
-     * the reported settings, the hub is given up and 'hub-not-applied' is emitted, so that the owner can fall back
-     * to controlling the trainer via FTMS
+     * the settings they report stay frozen at 0, whatever was sent. Once several different values have been sent
+     * and every report so far was 0, the hub is given up and 'hub-not-applied' is emitted, so that the owner can fall
+     * back to controlling the trainer via FTMS.
+     *
+     * Deliberately nothing else counts: reports lag behind the commands, are rounded or clamped, and some trainers
+     * do not report at all - none of this says that the commands were not applied
      */
     isHubNotApplied():boolean {
         return this.hubNotApplied
     }
 
-    protected waitForHubSettings():Promise<DeviceSettingsSubContent|undefined> {
-        return new Promise( resolve => {
-            const onSettings = (settings:DeviceSettingsSubContent) => {
-                clearTimeout(timer)
-                resolve(settings)
-            }
-            const timer = setTimeout( ()=>{
-                this.removeListener('hub-settings', onSettings)
-                resolve(undefined)
-            }, HUB_ECHO_TIMEOUT)
-            this.once('hub-settings', onSettings)
-        })
+    protected registerHubValue(field:HubCheckedField, value:number) {
+        if (!this.isFM)
+            return
+        this.hubChecks[field].sent.add(value)
     }
 
-    protected async checkHubApplied(echo:Promise<DeviceSettingsSubContent|undefined>, field:'inclineX100'|'gearRatiox10000', sent:number) {
-        if (!this.isFM || this.hubNotApplied)
+    protected checkHubReport(settings?:DeviceSettingsSubContent) {
+        if (!this.isFM || this.hubNotApplied || !settings)
             return
 
-        try {
-            const settings = await echo
-            if (settings?.[field]===sent) {
-                this.hubNotAppliedValues.clear()
-                return
-            }
+        for (const field of HUB_CHECKED_FIELDS) {
+            const check = this.hubChecks[field]
+            const reported = settings[field]
+            // reports without a command before are not related to what was sent
+            if (check.sent.size===0 || reported===undefined)
+                continue
 
-            this.hubNotAppliedValues.add(`${field}:${sent}`)
-            if (this.hubNotAppliedValues.size>=HUB_NOT_APPLIED_LIMIT && !this.hubNotApplied) {
+            check.reports++
+            if (reported!==0)
+                check.nonZeroReported = true
+
+            if (check.sent.size>=HUB_FROZEN_MIN_VALUES && check.reports>=HUB_FROZEN_MIN_REPORTS && !check.nonZeroReported) {
                 this.hubNotApplied = true
-                const info = { field, sent, reported: settings?.[field], answered: settings!==undefined }
+                const info = { field, sent: Array.from(check.sent), reports: check.reports }
                 this.logEvent({message:'hub not applied', ...info})
                 this.emit('hub-not-applied', info)
+                return
             }
-        }
-        catch(err) {
-            this.logEvent({message:'error', fn:'checkHubApplied', error:err.message, stack:err.stack})
         }
     }
 
@@ -786,6 +788,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
                 this.emit('hub-settings', si?.subContent)
                 this.logEvent({message:'hub settings update', settings:si?.subContent})
                 this.prevHubSettings = si?.subContent
+                this.checkHubReport(si?.subContent)
             }
 
         // PB

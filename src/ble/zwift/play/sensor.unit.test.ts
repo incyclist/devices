@@ -422,69 +422,85 @@ describe('BleZwiftPlaySensor', () => {
 
     describe('Zwift Hub - trainer does not apply the commands', () => {
         let sensor: any
-        let echoed: (cmd:any) => any
+        let notApplied: jest.Mock
 
-        // a trainer answers the settings request with the values it holds
-        const setup = (answer:(cmd:any)=>any) => {
-            echoed = answer
+        beforeEach(() => {
             const owner = { getPeripheral: () => ({}), isReconnectBusy: () => false, getReconnectCount: () => 0 }
             sensor = new BleZwiftPlaySensor(owner as any, { logger: MockLogger, isTrainer: true })
             sensor.logEvent = jest.fn()
             sensor.isHubServiceActive = true
             sensor.isHubPairConfirmed = true
             sensor.sendHubCommand = jest.fn()
-            sensor.requestDataUpdate = jest.fn().mockImplementation( async()=> {
-                const settings = echoed(sensor.sendHubCommand.mock.calls.at(-1)[0])
-                if (settings) {
-                    sensor.prevHubSettings = settings
-                    sensor.emit('hub-settings', settings)
-                }
-            })
-        }
-
-        const drive = async (values:number[]) => {
-            for (const v of values) {
-                await sensor.setGearRatio(v)
-                await jest.advanceTimersByTimeAsync(2500)
-            }
-        }
-
-        beforeEach(() => { jest.useFakeTimers() })
-        afterEach(() => { jest.useRealTimers() })
-
-        test('reports "not applied" once three different gear ratios have not shown up in the settings',async () => {
-            setup( () => ({ gearRatiox10000: 12345 }) )
-            const notApplied = jest.fn()
+            sensor.requestDataUpdate = jest.fn()
+            notApplied = jest.fn()
             sensor.on('hub-not-applied', notApplied)
+        })
 
-            await drive([1.0, 1.5, 2.0])
+        const send = async (gearRatios: number[]) => {
+            for (const g of gearRatios)
+                await sensor.setGearRatio(g)
+        }
+        const report = (settings: any, times = 1) => {
+            for (let i = 0; i < times; i++)
+                sensor.checkHubReport(settings)
+        }
+
+        test('reports "not applied" if the trainer keeps reporting 0 after three different values were sent', async () => {
+            await send([1.0, 1.5, 2.0])
+
+            report({ gearRatiox10000: 0, inclineX100: 0 }, 3)
 
             expect(notApplied).toHaveBeenCalledTimes(1)
             expect(sensor.isHubNotApplied()).toBe(true)
         })
 
-        test('reports "not applied" if the settings are not answered at all',async () => {
-            setup( () => undefined )
-            await drive([1.0, 1.5, 2.0])
-            expect(sensor.isHubNotApplied()).toBe(true)
+        test('reports only once', async () => {
+            await send([1.0, 1.5, 2.0])
+            report({ gearRatiox10000: 0 }, 6)
+            expect(notApplied).toHaveBeenCalledTimes(1)
         })
 
-        test('does not report if the settings follow the commands',async () => {
-            setup( (cmd) => ({ gearRatiox10000: cmd.physical?.gearRatioX10000 }) )
-            await drive([1.0, 1.5, 2.0, 2.5])
+        test('does not report before three different values were sent', async () => {
+            await send([1.0, 1.5])
+            report({ gearRatiox10000: 0 }, 5)
             expect(sensor.isHubNotApplied()).toBe(false)
         })
 
-        test('a command that was applied resets the count',async () => {
-            let n = 0
-            setup( (cmd) => (++n===3 ? { gearRatiox10000: cmd.physical?.gearRatioX10000 } : { gearRatiox10000: 1 }) )
-            await drive([1.0, 1.5, 2.0, 2.5, 3.0])
+        test('does not report before three reports came back', async () => {
+            await send([1.0, 1.5, 2.0])
+            report({ gearRatiox10000: 0 }, 2)
             expect(sensor.isHubNotApplied()).toBe(false)
         })
 
-        test('sends no more hub commands once reported',async () => {
-            setup( () => ({ gearRatiox10000: 1 }) )
-            await drive([1.0, 1.5, 2.0])
+        test('does not report if the trainer does not report at all', async () => {
+            await send([1.0, 1.5, 2.0, 2.5, 3.0])
+            expect(sensor.isHubNotApplied()).toBe(false)
+        })
+
+        test('does not report if any report was not 0', async () => {
+            await send([1.0, 1.5, 2.0])
+            report({ gearRatiox10000: 0 }, 2)
+            report({ gearRatiox10000: 12345 })
+            report({ gearRatiox10000: 0 }, 5)
+            expect(sensor.isHubNotApplied()).toBe(false)
+        })
+
+        test('a frozen value other than 0 or values that lag behind the commands are not a reason', async () => {
+            await send([1.0, 1.5, 2.0, 2.5])
+            report({ gearRatiox10000: 10000 }, 6)
+            report({ gearRatiox10000: 15000 }, 6)
+            expect(sensor.isHubNotApplied()).toBe(false)
+        })
+
+        test('reports sent before the first command are not counted', async () => {
+            report({ gearRatiox10000: 0 }, 5)
+            await send([1.0, 1.5, 2.0])
+            expect(sensor.isHubNotApplied()).toBe(false)
+        })
+
+        test('sends no more hub commands once reported', async () => {
+            await send([1.0, 1.5, 2.0])
+            report({ gearRatiox10000: 0 }, 3)
             sensor.sendHubCommand.mockClear()
 
             await sensor.setGearRatio(3.0)
