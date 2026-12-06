@@ -324,7 +324,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
             await this.sendHubCommand( {simulation})
             await this.requestDataUpdate(512)
             if (simulation.inclineX100!==undefined)
-                this.checkHubApplied(echo, 'inclineX100', simulation.inclineX100)
+                void this.checkHubApplied(echo, 'inclineX100', simulation.inclineX100)
         }
         catch(err) {
             // a command queued just before a pairing-group abort can still reach write() a
@@ -377,7 +377,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
             await this.sendHubCommand( {physical})
             await this.requestDataUpdate(512)
             if (physical.gearRatioX10000!==undefined)
-                this.checkHubApplied(echo, 'gearRatiox10000', physical.gearRatioX10000)
+                void this.checkHubApplied(echo, 'gearRatiox10000', physical.gearRatioX10000)
         }
         catch(err) {
             const message = (this.stopRequested || this.isReconnectBusy()) ? 'warning' : 'error'
