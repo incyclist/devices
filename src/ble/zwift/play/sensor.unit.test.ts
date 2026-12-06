@@ -609,4 +609,50 @@ describe('BleZwiftPlaySensor', () => {
             expect(logs(sensor,'warning')).toEqual([expect.objectContaining({fn:'requestControllerInfo', error:'not connected'})])
         })
     })
+
+    describe('probe', () => {
+        let sensor: any
+        let peripheral: any
+
+        beforeEach(() => {
+            jest.useFakeTimers()
+            peripheral = {
+                isConnected: jest.fn().mockReturnValue(true),
+                write: jest.fn().mockResolvedValue(Buffer.from([])),
+                onDisconnect: jest.fn(),
+                getInterface: jest.fn().mockReturnValue({ isLoggingPaused: jest.fn().mockReturnValue(false) }),
+            }
+            sensor = new BleZwiftPlaySensor(peripheral, { logger: MockLogger })
+            sensor.logger = { logEvent: jest.fn() }
+        })
+        afterEach(() => { jest.useRealTimers() })
+
+        test('asks for the device information and succeeds if the half answers', async () => {
+            const result = sensor.probe()
+            await Promise.resolve()
+            sensor.emit('hub-device-info', {})
+            expect(await result).toBe(true)
+            expect(peripheral.write).toHaveBeenCalledTimes(1)
+            expect(sensor.listenerCount('hub-device-info')).toBe(0)
+        })
+
+        test('fails if there is no answer in time', async () => {
+            const result = sensor.probe(5000)
+            await jest.advanceTimersByTimeAsync(5001)
+            expect(await result).toBe(false)
+            expect(sensor.listenerCount('hub-device-info')).toBe(0)
+        })
+
+        test('fails if the request cannot be written', async () => {
+            peripheral.write.mockRejectedValue(new Error('not connected'))
+            expect(await sensor.probe()).toBe(false)
+            expect(sensor.listenerCount('hub-device-info')).toBe(0)
+        })
+
+        test('fails without writing if the half is not connected', async () => {
+            peripheral.isConnected.mockReturnValue(false)
+            expect(await sensor.probe()).toBe(false)
+            expect(peripheral.write).not.toHaveBeenCalled()
+        })
+    })
 })

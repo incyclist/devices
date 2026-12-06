@@ -19,8 +19,15 @@ const KEY_COPY_WINDOW = 500
 const HALF_CONNECT_TIMEOUT = 20000
 // how often a missing half is tried again, at most
 const HALF_RETRY_INTERVAL = 30000
-// a half which has sent messages and then stays silent for this long is considered lost
+// a half which has sent heartbeats and then stays silent for this long is considered lost
 const HALF_SILENCE_TIMEOUT = 30000
+// a half without a sign of life for this long is asked for its device information. The right half of a Click v2 never
+// sends a heartbeat and a button only when it is pressed
+const HALF_PROBE_INTERVAL = 60000
+// how often is checked which halves need to be asked
+const HALF_PROBE_CHECK_INTERVAL = 30000
+// a half is considered lost once it has not answered this many requests in a row
+const HALF_PROBE_FAILURES = 2
 
 type ReportedKey = { key:string, sensor:BleZwiftPlaySensor, timestamp:number }
 
@@ -38,9 +45,13 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
     protected partnerGeneration = 0
     protected releasing?:Promise<void>
     protected keyHandlers = new WeakMap<BleZwiftPlaySensor,(event:any)=>void>()
-    protected messageHandlers = new WeakMap<BleZwiftPlaySensor,()=>void>()
+    protected messageHandlers = new WeakMap<BleZwiftPlaySensor,(data?:any)=>void>()
     protected sideHandlers = new WeakMap<BleZwiftPlaySensor,(event:any)=>void>()
-    protected lastMessages = new WeakMap<BleZwiftPlaySensor,number>()
+    // only halves which are known to send heartbeats are in here
+    protected lastHeartbeats = new WeakMap<BleZwiftPlaySensor,number>()
+    protected lastSigns = new WeakMap<BleZwiftPlaySensor,number>()
+    protected probeFailures = new WeakMap<BleZwiftPlaySensor,number>()
+    protected probeTimer?:ReturnType<typeof setInterval>
     // the address which might belong to the other half, valid for this session only
     protected partnerHint?:BleTwinHalf
     protected lastHalfAttempt = 0
@@ -80,6 +91,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
      * Releases all connections, for a controller which is not used any more
      */
     async release():Promise<void> {
+        this.stopProbing()
         await Promise.all([ this.releaseOtherHalf(), this.releaseSensor(this.device) ])
     }
 
@@ -93,8 +105,10 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
             this.listenForSide(this.device)
             const connected = await super.startSensor()
             // the second half is optional, the start does not wait for it
-            if (connected)
+            if (connected) {
                 void this.connectOtherHalf()
+                this.startProbing()
+            }
             this.updateTwinState()
             return connected
         })
@@ -276,14 +290,19 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
     }
 
     // Every message of a half, the heartbeat included, is an opportunity to look after the other one
-    protected onHalfMessage(sensor:BleZwiftPlaySensor):void {
-        const now = Date.now()
-        this.lastMessages.set(sensor, now)
+    protected onHalfMessage(sensor:BleZwiftPlaySensor, data?:any):void {
+        if (data?.alive) {
+            this.lastHeartbeats.set(sensor, Date.now())
+            this.markAlive(sensor)
+        }
         this.updateTwinState()
+        this.lookAfterHalves(sensor)
+    }
 
+    protected lookAfterHalves(sensor:BleZwiftPlaySensor):void {
         if (!this.isStarted() || this.isStarting() || this.partnerPromise!==undefined || !this.hasTwoCandidates())
             return
-        if (now-this.lastHalfAttempt < HALF_RETRY_INTERVAL)
+        if (Date.now()-this.lastHalfAttempt < HALF_RETRY_INTERVAL)
             return
 
         if (sensor===this.partner && this.isLost(this.device))
@@ -292,6 +311,16 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
             void this.connectOtherHalf()
     }
 
+    protected markAlive(sensor:BleZwiftPlaySensor):void {
+        this.lastSigns.set(sensor, Date.now())
+        this.probeFailures.delete(sensor)
+    }
+
+    /**
+     * A half is lost if it is not connected. Which other sign tells that it is lost depends on what the half is known to
+     * send: a half which sends heartbeats is lost when they stop. A half which has never sent one (the right half of a
+     * Click v2) is idle most of the time, so its silence says nothing: it is lost when it does not answer requests
+     */
     protected isLost(sensor?:BleZwiftPlaySensor):boolean {
         if (!sensor)
             return true
@@ -299,9 +328,60 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
             return false
         if (!sensor.isConnected())
             return true
-        // a half which has never sent anything is left alone: the other one may deliver all its buttons
-        const last = this.lastMessages.get(sensor)
-        return last!==undefined && Date.now()-last >= HALF_SILENCE_TIMEOUT
+
+        const heartbeat = this.lastHeartbeats.get(sensor)
+        if (heartbeat!==undefined)
+            return Date.now()-Math.max(heartbeat, this.lastSigns.get(sensor)??0) >= HALF_SILENCE_TIMEOUT
+
+        return (this.probeFailures.get(sensor)??0) >= HALF_PROBE_FAILURES
+    }
+
+    protected startProbing():void {
+        if (this.probeTimer)
+            return
+        this.probeTimer = setInterval( ()=>{ void this.probeHalves() }, HALF_PROBE_CHECK_INTERVAL)
+        this.probeTimer.unref?.()
+    }
+
+    protected stopProbing():void {
+        if (this.probeTimer)
+            clearInterval(this.probeTimer)
+        this.probeTimer = undefined
+    }
+
+    protected async probeHalves():Promise<void> {
+        try {
+            if (!this.isStarted() || this.isStarting() || this.partnerPromise!==undefined)
+                return
+
+            const halves = [this.device, this.partner].filter( s => !!s )
+            await Promise.all( halves.map( s => this.probeHalf(s) ) )
+
+            if (!this.isLost(this.device))
+                this.lookAfterHalves(this.device)
+            else if (!this.isLost(this.partner))
+                this.lookAfterHalves(this.partner)
+        }
+        catch(err:any) {
+            this.logEvent({message:'error', fn:'probeHalves', error:err.message, stack:err.stack})
+        }
+    }
+
+    protected async probeHalf(sensor:BleZwiftPlaySensor):Promise<void> {
+        if (this.lastHeartbeats.has(sensor) || !sensor.isConnected() || sensor.isReconnectBusy())
+            return
+        if (Date.now()-(this.lastSigns.get(sensor)??0) < HALF_PROBE_INTERVAL)
+            return
+
+        if (await sensor.probe()) {
+            this.markAlive(sensor)
+            return
+        }
+
+        const failures = (this.probeFailures.get(sensor)??0)+1
+        this.probeFailures.set(sensor, failures)
+        this.logEvent({message:'controller half does not answer', device:this.getName(), interface:this.getInterface(),
+            address:this.getAddressOf(sensor), failures})
     }
 
     // The first half is lost while the second one is alive: that one takes over, the lost one is connected again
@@ -347,6 +427,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
     }
 
     protected async onDisconnectDone() {
+        this.stopProbing()
         await Promise.all([ super.onDisconnectDone(), this.releaseOtherHalf() ])
     }
 
@@ -514,7 +595,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
         if (previous)
             sensor.off('data', previous)
 
-        const handler = () => { this.onHalfMessage(sensor) }
+        const handler = (data?:any) => { this.onHalfMessage(sensor, data) }
         this.messageHandlers.set(sensor, handler)
         sensor.on('data', handler)
 
@@ -532,6 +613,7 @@ export class ZwiftPlayAdapter extends BleAdapter<BleDeviceData,BleZwiftPlaySenso
             sensor.off('key-pressed', previous)
 
         const handler = (event:any) => {
+            this.markAlive(sensor)
             if (!this.isCopyOfOtherHalf(sensor, event.key))
                 this.onKeyPressed(event)
         }

@@ -875,6 +875,37 @@ export class BleZwiftPlaySensor extends TBleSensor {
             .catch( err => this.logEvent({message:'warning', fn:'requestControllerInfo', error:err.message}))
     }
 
+    /**
+     * Checks if the controller still answers: asks for its device information, which every half reports on request.
+     * Does not touch the subscriptions of the buttons
+     *
+     * @param timeout how long the answer is waited for (ms)
+     */
+    async probe(timeout:number = 5000):Promise<boolean> {
+        if (this.isFM || !this.isConnected() || !this.canSendHubCommand('probe'))
+            return false
+
+        let onInfo:()=>void
+        let timer:ReturnType<typeof setTimeout>
+        const answered = new Promise<boolean>( done => {
+            onInfo = ()=>done(true)
+            this.once('hub-device-info', onInfo)
+            timer = setTimeout( ()=>done(false), timeout)
+        })
+
+        try {
+            await this.sendHubRequest({dataId:0})
+            return await answered
+        }
+        catch {
+            return false
+        }
+        finally {
+            clearTimeout(timer)
+            this.off('hub-device-info', onInfo)
+        }
+    }
+
     protected logControllerInfo(info:DeviceInformationContent):void {
         if (this.isFM)
             return
