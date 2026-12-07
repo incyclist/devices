@@ -3,6 +3,7 @@ import {createServer} from 'node:net'
 import { Bonjour } from 'bonjour-service'
 import { DirectConnectComms } from './comms.js'
 import { getAddresses } from "./net.js"
+import { startBle } from "./ble.js"
 import readline from "readline/promises"
 
 
@@ -17,7 +18,7 @@ const listenKeyPresses = (onKeyPress) => {
     return rl;
   };
 
-const main = async ({configFile = './config/smarttrainer.json'}) => {
+const main = async ({configFile = './config/smarttrainer.json', useBle = false}) => {
 
     console.log('configFile',configFile, '\n')
 
@@ -29,23 +30,27 @@ const main = async ({configFile = './config/smarttrainer.json'}) => {
     let isEmulatorStarted = false
     let iv
 
-    const {config, emulator} = await parseConfig(configFile)
+    const {config, emulator, advertised} = await parseConfig(configFile)
 
     const serverCallbacks = (socket) => {//#endregion
         const services = emulator.getServices()
         return new DirectConnectComms(socket,services)
     }
 
-    const start = (a,p) => {
-        console.log('START: ',a,p,'\n\n')
-        const server = createServer( serverCallbacks);
-
+    const startEmulator = () => {
         if (!isEmulatorStarted) {
             console.log('start emulator')
             emulator.start()
             isEmulatorStarted = true;
             setTimeout(simulate,3000)
         }
+    }
+
+    const start = (a,p) => {
+        console.log('START: ',a,p,'\n\n')
+        const server = createServer( serverCallbacks);
+
+        startEmulator()
 
         server.on('error',  (err) => { console.log('ERROR',err)})
         server.on('connection',  (conn) => { console.log('CONNECTION',conn.address())})
@@ -74,20 +79,29 @@ const main = async ({configFile = './config/smarttrainer.json'}) => {
         }, 1000)        
     }
 
-    //start(address,port)
-    getAddresses().forEach( n => {
-        start(n.address,config.port)
-    })
+    const startDirectConnect = () => {
+        //start(address,port)
+        getAddresses().forEach( n => {
+            start(n.address,config.port)
+        })
 
-    const _interface = config.referer?.address??config.addresses?.[0]??config.host
-    const instance = new Bonjour({interface:_interface} as any)
+        const _interface = config.referer?.address??config.addresses?.[0]??config.host
+        const instance = new Bonjour({interface:_interface} as any)
 
-    //config.host = config.referer?.address??config.addresses?.[0]??config.host
-    config.host = 'dcsim.local'
-    // delete config.host
-    // console.log('# Bonjour.publish:',JSON.stringify(config,null,2))
-    instance.publish( config)
-    
+        //config.host = config.referer?.address??config.addresses?.[0]??config.host
+        config.host = 'dcsim.local'
+        // delete config.host
+        // console.log('# Bonjour.publish:',JSON.stringify(config,null,2))
+        instance.publish( config)
+    }
+
+    if (useBle) {
+        startEmulator()
+        await startBle(config.name, emulator.getServices(), advertised)
+    }
+    else {
+        startDirectConnect()
+    }
 
     listenKeyPresses( (key,event)=>{
         if (key === '0')  {
@@ -143,8 +157,9 @@ const main = async ({configFile = './config/smarttrainer.json'}) => {
 
 const parseArgs = ()=> {
     const args = process.argv.slice(2);
-    const configFile = args[0]
-    return {configFile}
+    const configFile = args.find( a => !a.startsWith('--'))
+    const useBle = args.includes('--ble')
+    return {configFile, useBle}
 }
 
 

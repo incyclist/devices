@@ -14,6 +14,7 @@ import { addStaticServices } from './services/static.js';
 import { StaticServiceConfig } from './types.js';
 import { TrainerModel, TrainerModelConfig } from './trainer-model.js';
 import { ZwiftTrainerService } from './services/zwift-trainer.js';
+import { ZwiftTrainerOptions } from './characteristics/zwift-trainer.js';
 import { TACX_FEC_SERVICE, TacxFecService } from './services/tacx-fec.js';
 import { CyclingPowerWahooCharacteristicExtension } from './characteristics/cycling-power-wahoo-extension-characteristic.js';
 
@@ -27,6 +28,7 @@ export interface EmulatorOptions {
   ftms?: Partial<FtmsFeatures>   // FTMS feature flags; omitted flags default to true
   services?: StaticServiceConfig[]  // additional services/characteristics without any behaviour
   trainer?: TrainerModelConfig  // trainer with virtual shifting: enables the FC82 and Tacx FE-C services
+  zwift?: ZwiftTrainerOptions   // behaviour of the Zwift protocol (FC82)
 }
 
 interface DataUpdate  {
@@ -72,7 +74,7 @@ export class Emulator extends EventEmitter {
   constructor(options: EmulatorOptions={}) {
     super();
 
-    const {frequency=DEFAULT_FREQUENCY, uuids=[],power,ftms,services=[],trainer} = options??{}
+    const {frequency=DEFAULT_FREQUENCY, uuids=[],power,ftms,services=[],trainer,zwift} = options??{}
     
     this.frequency = frequency
     this.targetPower = power
@@ -85,7 +87,7 @@ export class Emulator extends EventEmitter {
     this.play = uuids.includes('00000001-19CA-4651-86E5-FA29DCDD09D1') ? new ZwiftPlayService() : null
 
     this.trainer = trainer ? new TrainerModel(trainer) : null
-    this.zwiftTrainer = this.trainer && uuids.includes('FC82') ? new ZwiftTrainerService('FC82', this.trainer) : null
+    this.zwiftTrainer = this.trainer && uuids.includes('FC82') ? new ZwiftTrainerService('FC82', this.trainer, zwift) : null
     this.tacx = this.trainer && uuids.includes(TACX_FEC_SERVICE) ? new TacxFecService(this.trainer) : null
     // a Tacx trainer does not offer the Wahoo extension
     if (this.tacx && this.csp)

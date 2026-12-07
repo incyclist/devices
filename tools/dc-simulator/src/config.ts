@@ -70,7 +70,17 @@ export const parseConfig = async (file:string) => {
         delete target.trainer
     }
 
+    // optional Zwift protocol behaviour: { "rideOnReply": "<hex>", "rejectCommands": bool }
+    if (target.zwift) {
+        props.zwift = target.zwift
+        delete target.zwift
+    }
+
+    // optional list of the services in the BLE advertisement, default: the Direct Connect list
+    const advertised:string[] = target.advertised ?? uuids
+    delete target.advertised
+
     const emulator= new Emulator({...props,name,uuids})
 
-    return {config:target,emulator}
+    return {config:target,emulator,advertised}
 }
