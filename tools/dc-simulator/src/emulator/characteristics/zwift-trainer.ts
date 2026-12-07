@@ -77,13 +77,23 @@ export class ZwiftTrainerResponseCharacteristic extends Characteristic<TValue> {
     }
 }
 
+export interface ZwiftTrainerOptions {
+    deviceName?: string         // name in the device information
+    rideOnReply?: string        // hex bytes following "RideOn" in the reply
+    rejectCommands?: boolean    // commands are answered with result code 5 and are not applied
+}
+
+// result of a command: message 0x3e, containing the command id and the result code 5
+const COMMAND_REJECTED = '3e08041005'
+
 /** characteristic 0003: the commands of the client */
 export class ZwiftTrainerControlPointCharacteristic extends Characteristic<TValue> {
 
     constructor(
         protected model: TrainerModel,
         protected measurement: ZwiftTrainerMeasurementCharacteristic,
-        protected response: ZwiftTrainerResponseCharacteristic
+        protected response: ZwiftTrainerResponseCharacteristic,
+        protected options: ZwiftTrainerOptions = {}
     ) {
         super({ uuid: '00000003-19ca-4651-86e5-fa29dcdd09d1', value: null, properties: ['write'], descriptors: [] });
     }
@@ -125,7 +135,8 @@ export class ZwiftTrainerControlPointCharacteristic extends Characteristic<TValu
     }
 
     protected onRideOn() {
-        this.response.send(Buffer.concat([Buffer.from('RideOn'), Buffer.from([0x02, 0x00])]))
+        const reply = Buffer.from(this.options.rideOnReply ?? '0200', 'hex')
+        this.response.send(Buffer.concat([Buffer.from('RideOn'), reply]))
         this.measurement.activate()
     }
 
@@ -139,6 +150,10 @@ export class ZwiftTrainerControlPointCharacteristic extends Characteristic<TValu
 
     protected onCommand(command: HubCommand) {
         console.log('# zwift trainer command', JSON.stringify(command))
+        if (this.options.rejectCommands) {
+            this.response.send(Buffer.from(COMMAND_REJECTED, 'hex'))
+            return
+        }
         this.model.applyHubCommand(command)
         this.sendSettings(SETTINGS_ID)
         this.measurement.sendRidingData()
@@ -149,7 +164,7 @@ export class ZwiftTrainerControlPointCharacteristic extends Characteristic<TValu
             content: {
                 unknown1: 512,
                 softwareVersion: [2, 6, 0],
-                deviceName: 'Tacx Neo 2T',
+                deviceName: this.options.deviceName ?? 'Tacx Neo 2T',
                 serialNumber: '00000000',
                 hardwareVersion: '1',
                 replyData: []
@@ -162,8 +177,8 @@ export class ZwiftTrainerControlPointCharacteristic extends Characteristic<TValu
         const { model } = this
         const settings = DeviceSettingsSubContent.toBinary({
             windx100: Math.round(model.wind * 100),
-            inclineX100: Math.round(model.slope * 100),
-            gearRatiox10000: Math.round(model.gearRatio * 10000),
+            inclineX100: this.options.rejectCommands ? 0 : Math.round(model.slope * 100),
+            gearRatiox10000: this.options.rejectCommands ? 0 : Math.round(model.gearRatio * 10000),
             bikeWeightx100: Math.round(model.bikeWeight * 100),
             riderWeightx100: Math.round(model.riderWeight * 100),
             crrx100000: Math.round(model.crr * 100000)

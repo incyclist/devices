@@ -23,6 +23,7 @@ export interface FtmsFeatures {
   simulation: boolean       // indoor bike simulation parameters (opcode 0x11)
   powerTarget: boolean      // target power (opcode 0x05)
   resistanceTarget: boolean // target resistance (opcode 0x04)
+  raw?: string              // hex encoded feature value of a real trainer, replaces the generated one
 }
 
 export const DEFAULT_FTMS_FEATURES: FtmsFeatures = { simulation: true, powerTarget: true, resistanceTarget: true }
@@ -47,7 +48,7 @@ export class FitnessMachineFeatureCharacteristic extends  Characteristic<TValue>
         | (f.resistanceTarget ? ResistanceTargetSettingSupported : 0)
     flags.writeUInt32LE(targets, 4);
 
-    this.value = flags
+    this.value = f.raw ? Buffer.from(f.raw, 'hex') : flags
   }
 
 }

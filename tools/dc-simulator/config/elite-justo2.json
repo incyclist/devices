@@ -1,0 +1,54 @@
+{
+    "addresses":["192.168.1.1"],
+    "subtypes":[],
+    "name":"DCSIM JUSTO 2",
+    "fqdn":"DCSIM JUSTO 2._wahoo-fitness-tnp._tcp.local",
+    "host":"DCSIM JUSTO 2.local",
+    "referer":{
+      "address":"192.168.1.1",
+      "family":"IPv4",
+      "port":5353,
+      "size":433},
+    "port":36866,
+    "type":"wahoo-fitness-tnp",
+    "protocol":"tcp",
+    "disableIPv6":true,
+    "txt":{
+      "ble-service-uuids":"0x1826,0x1818,0x1816,0xFC82",
+      "mac-address":"EC-DA-3B-1C-F9-EF",
+      "serial-number":"434300239"
+    },
+    "advertised": ["1826", "1818", "FC82"],
+    "ftms": { "raw": "865000000ce00000" },
+    "trainer": {
+      "riderWeight": 75,
+      "bikeWeight": 10,
+      "defaultGearRatio": 2.4
+    },
+    "zwift": {
+      "deviceName": "JUSTO 2",
+      "rideOnReply": "0203",
+      "rejectCommands": true
+    },
+    "services": [
+      { "uuid": "180A", "characteristics": [
+        { "uuid": "2A29", "properties": ["read"], "value": "454c495445" },
+        { "uuid": "2A25", "properties": ["read"], "value": "3030303030303030" },
+        { "uuid": "2A27", "properties": ["read"], "value": "31" },
+        { "uuid": "2A26", "properties": ["read"], "value": "312e302e30" },
+        { "uuid": "2A28", "properties": ["read"], "value": "312e302e30" }
+      ]},
+      { "uuid": "1826", "characteristics": [
+        { "uuid": "2AD3", "properties": ["notify"] },
+        { "uuid": "2ADA", "properties": ["notify"] }
+      ]},
+      { "uuid": "347B0001-7635-408B-8918-8FF3949CE592", "characteristics": [
+        { "uuid": "347B0010-7635-408B-8918-8FF3949CE592", "properties": ["write"] },
+        { "uuid": "347B0011-7635-408B-8918-8FF3949CE592", "properties": ["notify"] },
+        { "uuid": "347B0012-7635-408B-8918-8FF3949CE592", "properties": ["write"] },
+        { "uuid": "347B0013-7635-408B-8918-8FF3949CE592", "properties": ["read"], "value": "" },
+        { "uuid": "347B0014-7635-408B-8918-8FF3949CE592", "properties": ["notify"] },
+        { "uuid": "347B0015-7635-408B-8918-8FF3949CE592", "properties": ["notify"] }
+      ]}
+    ]
+}
