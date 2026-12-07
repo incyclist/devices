@@ -1,9 +1,10 @@
 import KettlerRacerAdapter from './adapter';
 import { EventLogger } from 'gd-eventlog';
 import {MockLogger} from '../../../../test/logger'
-import { KettlerRacerMock, KettlerRacerMockImpl } from './mock';
+import { KettlerRacerMock, KettlerRacerMockImpl, KettlerRacerSimulator } from './mock';
 import { SerialPortProvider } from '../..';
 import { MockBinding } from '@serialport/binding-mock';
+import { useFeatureToggle } from '../../../features';
 
 if ( process.env.DEBUG===undefined)
     console.log = jest.fn();
@@ -91,6 +92,58 @@ describe( 'ErgoRacerAdapter', () => {
         test('check',async ()=>{
             const available = await ad.check()
             expect(available).toBeTruthy()
+        })
+
+        test('classic bike: no RS when closing',async ()=>{
+            const simulator = new KettlerRacerSimulator()
+            KettlerRacerMockImpl.getInstance().setSimulator('COM1',simulator)
+
+            expect(await ad.check()).toBeTruthy()
+            await ad.close()
+            expect(simulator.resetCount).toBe(0)
+        })
+
+        test('Racer S (Elex): check after handshake, RS when closing',async ()=>{
+            useFeatureToggle().add('KettlerRacerBluetooth')
+            try {
+                const simulator = KettlerRacerSimulator.createElex()
+                KettlerRacerMockImpl.getInstance().setSimulator('COM1',simulator)
+
+                expect(await ad.check()).toBeTruthy()
+                expect(ad._getComms().isElexDevice()).toBe(true)
+
+                await ad.close()
+                expect(simulator.resetCount).toBe(1)
+            }
+            finally {
+                useFeatureToggle().remove('KettlerRacerBluetooth')
+            }
+        })
+
+        test('Racer S still in text mode: RS when closing',async ()=>{
+            useFeatureToggle().add('KettlerRacerBluetooth')
+            try {
+                const simulator = KettlerRacerSimulator.createElex()
+                simulator.textMode = true
+                KettlerRacerMockImpl.getInstance().setSimulator('COM1',simulator)
+
+                expect(await ad.check()).toBeTruthy()
+                expect(simulator.authCount).toBe(0)
+
+                await ad.close()
+                expect(simulator.resetCount).toBe(1)
+            }
+            finally {
+                useFeatureToggle().remove('KettlerRacerBluetooth')
+            }
+        })
+
+        test('Racer S (Elex): not detected without feature KettlerRacerBluetooth',async ()=>{
+            const simulator = KettlerRacerSimulator.createElex()
+            KettlerRacerMockImpl.getInstance().setSimulator('COM1',simulator)
+
+            expect(await ad.check()).toBeFalsy()
+            expect(ad._getComms().isElexDevice()).toBe(false)
         })
 
         describe('started flag',()=>{
