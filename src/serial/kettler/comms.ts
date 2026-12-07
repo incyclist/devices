@@ -312,7 +312,7 @@ export default class KettlerSerialComms< T extends Command > extends EventEmitte
         this.logger.logEvent( {message:'close()', port:this.getPort()});
 
         // still opening (e.g. during the Elex handshake): close as soon as the port is open
-        if ( this.state===SerialCommsState.Connecting && this.openPromise) {
+        if ( this.state===SerialCommsState.Connecting && this.openPromise!==undefined) {
             return this.openPromise.then( ()=> this.close() )
         }
 

@@ -775,7 +775,8 @@ export default class KettlerRacerAdapter   extends SerialIncyclistDevice<DeviceP
                 this.comms.on('error', onError); 
 
                 this.logEvent( {message:'closing',port:this.getPort()})
-                this.comms.close()
+                // completion is signalled by the 'closed' event
+                void this.comms.close()
 
         
                 
