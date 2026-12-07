@@ -4,7 +4,7 @@ import KettlerSerialComms from '../comms'
 import { Command } from '../types'
 import { SerialPortProvider } from '../..'
 import { KettlerRacerMock, KettlerRacerMockImpl, KettlerRacerSimulator } from '../ergo-racer/mock'
-import { isValidIdentifier } from './handshake'
+import { isElexIdentifier, isValidIdentifier } from './handshake'
 import { useFeatureToggle } from '../../../features'
 
 if (process.env.DEBUG === undefined)
@@ -27,6 +27,17 @@ describe('Elex handshake', () => {
             [undefined, false],
         ])('%j -> %s', (id, expected) => {
             expect(isValidIdentifier(id)).toBe(expected)
+        })
+    })
+
+    describe('isElexIdentifier', () => {
+        test.each([
+            ['EA10S1801', true],
+            ['SDFB3129', false],
+            ['EERROR', false],
+            [undefined, false],
+        ])('%j -> %s', (id, expected) => {
+            expect(isElexIdentifier(id)).toBe(expected)
         })
     })
 
@@ -79,6 +90,36 @@ describe('Elex handshake', () => {
 
             expect(await open(simulator)).toBe(true)
             expect(comms.getHandshakeResult()).toEqual({ mode: 'text', id: 'EA10S1801' })
+            // no handshake needed, but it still is a Racer S that needs RS when closing
+            expect(comms.isElexDevice()).toBe(true)
+        })
+
+        test('second open() during the handshake: no second handshake, both resolve', async () => {
+            const simulator = KettlerRacerSimulator.createElex()
+            KettlerRacerMockImpl.getInstance().setSimulator('COM1', simulator)
+            comms = new KettlerSerialComms<Command>({ interface: 'serial', port: 'COM1', logger: new EventLogger('Test'), settings: { handshakeTimeouts } })
+
+            const first = comms.open()
+            expect(comms.isConnecting()).toBe(true)
+            const second = comms.open()
+
+            expect(await Promise.all([first, second])).toEqual([true, true])
+            expect(simulator.authCount).toBe(1)
+            expect(comms.isElexDevice()).toBe(true)
+        })
+
+        test('close() during the handshake: port is closed once the handshake is done', async () => {
+            const simulator = KettlerRacerSimulator.createElex()
+            KettlerRacerMockImpl.getInstance().setSimulator('COM1', simulator)
+            comms = new KettlerSerialComms<Command>({ interface: 'serial', port: 'COM1', logger: new EventLogger('Test'), settings: { handshakeTimeouts } })
+
+            const closed = new Promise(resolve => comms.once('closed', resolve))
+            const opening = comms.open()
+            await comms.close()
+
+            expect(await opening).toBe(true)
+            await closed
+            expect(comms.isConnected()).toBe(false)
         })
 
         test('no answer at all: open still succeeds (as before the handshake was introduced)', async () => {

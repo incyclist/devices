@@ -4,7 +4,7 @@ import { Command } from "./types.js";
 import { EventEmitter } from "node:events";
 import { SerialInterface } from "../index.js";
 import { ReadlineParser } from '@serialport/parser-readline'
-import { ElexHandshakeResult, prepareConnection } from "./elex/handshake.js";
+import { ElexHandshakeResult, isElexIdentifier, prepareConnection } from "./elex/handshake.js";
 import { useFeatureToggle } from "../../features/index.js";
 
 const DEFAULT_RCV_TIMEOUT = 1500;
@@ -116,6 +116,10 @@ export default class KettlerSerialComms< T extends Command > extends EventEmitte
         return this.state===SerialCommsState.Connected;
     }
 
+    isConnecting(): boolean {
+        return this.state===SerialCommsState.Connecting;
+    }
+
 
     stateIn = ( allowedStates: SerialCommsState[]): boolean => { 
         return allowedStates.indexOf(this.state) >= 0;
@@ -147,7 +151,10 @@ export default class KettlerSerialComms< T extends Command > extends EventEmitte
      * reset (RS) before the connection is closed, otherwise they refuse the next connection.
      */
     isElexDevice(): boolean {
-        return this.handshake?.mode === 'elex'
+        if (this.handshake?.mode === 'elex')
+            return true
+        // Racer S that was still in text mode (previous session not reset, crash, iOS): no handshake needed, but RS is
+        return this.handshake?.mode === 'text' && isElexIdentifier(this.handshake.id)
     }
 
     getHandshakeResult(): ElexHandshakeResult {
@@ -239,6 +246,8 @@ export default class KettlerSerialComms< T extends Command > extends EventEmitte
             return this.openPromise;
         }
         
+        // set synchronously: a second open() during the (several seconds long) Elex handshake must not start a second one
+        this.state = SerialCommsState.Connecting;
         this.openPromise = new Promise ( async resolve=> {
 
             const done = ( result:boolean):void => {
@@ -253,6 +262,8 @@ export default class KettlerSerialComms< T extends Command > extends EventEmitte
                 this.currentTimeout = setTimeout(()=>{
                     this.logger.logEvent({message:"open() timeout",port:this.getPort()});
                     this.onPortError(new Error("open() timeout"));
+                    if (this.state===SerialCommsState.Connecting)
+                        this.state = SerialCommsState.Disconnected;
                     return done(false)                    
                 }, timeout);
     
@@ -279,6 +290,8 @@ export default class KettlerSerialComms< T extends Command > extends EventEmitte
                 }
                 else {
                     this.onPortError( new Error('could not open port'))
+                    if (this.state===SerialCommsState.Connecting)
+                        this.state = SerialCommsState.Disconnected;
                     return done(false);
                 }
             }
@@ -295,15 +308,26 @@ export default class KettlerSerialComms< T extends Command > extends EventEmitte
 
     }
 
-    close() {
+    close(): Promise<void> {
         this.logger.logEvent( {message:'close()', port:this.getPort()});
 
+        // still opening (e.g. during the Elex handshake): close as soon as the port is open
+        if ( this.state===SerialCommsState.Connecting && this.openPromise) {
+            return this.openPromise.then( ()=> this.close() )
+        }
+
         if ( this.stateIn( [SerialCommsState.Idle, SerialCommsState.Disconnected, SerialCommsState.Disconnecting] )) {
-            return;
+            return Promise.resolve();
+        }
+
+        if (!this.sp) {
+            this.state = SerialCommsState.Disconnected;
+            return Promise.resolve();
         }
 
         this.state = SerialCommsState.Disconnecting;
         this.sp.close();
+        return Promise.resolve();
     }
 
 
@@ -334,14 +358,8 @@ export default class KettlerSerialComms< T extends Command > extends EventEmitte
         this.logger.logEvent({message:"sendCommand:receiving:",data:data});
         this.sendState = SendState.Idle;        
 
-        if (typeof data === 'string') {        
-            if ( this.currentCmd.onResponse)
-                this.currentCmd.onResponse(data);
-        }
-        else  {
-            if ( this.currentCmd.onResponse)
-                this.currentCmd.onResponse(data);
-        }
+        if ( this.currentCmd?.onResponse)
+            this.currentCmd.onResponse(data);
         this.currentCmd = undefined;
 
     }

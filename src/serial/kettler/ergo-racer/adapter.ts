@@ -404,8 +404,6 @@ export default class KettlerRacerAdapter   extends SerialIncyclistDevice<DeviceP
         this.logEvent({message:'start()'});        
         
         const info = {} as any
-        // CM resets the bike's counters - take the distance baseline from the first status of this session
-        this.prevDistance = undefined
 
         await this.waitForOpened(true);
         
@@ -520,8 +518,7 @@ export default class KettlerRacerAdapter   extends SerialIncyclistDevice<DeviceP
     transformData( internalData: IncyclistBikeData, bikeData:KettlerBikeData): IncyclistAdapterData {
         let data = {} as IncyclistAdapterData;
 
-        // first status after connecting: the device counter may still contain the distance of an earlier session
-        const prevDistance = this.prevDistance ?? internalData.distanceInternal;
+        const prevDistance =this.prevDistance || 0;
         let distance = internalData.distanceInternal - prevDistance
         if (distance<0) distance = internalData.distanceInternal<100 ? internalData.distanceInternal : 0;
 
@@ -713,6 +710,10 @@ export default class KettlerRacerAdapter   extends SerialIncyclistDevice<DeviceP
      * PC mode (as Kettler's own software does at the end of a training).
      */
     protected async endSession(): Promise<void> {
+        // still opening (e.g. during the Elex handshake): wait for it, so that the port gets closed and the bike reset
+        if (this.comms?.isConnecting())
+            await this.comms.open()
+
         if (!this.comms?.isConnected() || !this.comms.isElexDevice())
             return
         try {

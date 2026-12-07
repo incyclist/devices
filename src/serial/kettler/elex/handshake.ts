@@ -45,6 +45,10 @@ export type ElexHandshakeResult = {
 export const isValidIdentifier = (s: string | undefined): boolean =>
     !!s && !s.includes('ERROR') && /^[A-Z]{2}[A-Z0-9]{2,}$/.test(s)
 
+/** Bikes of the Racer S generation (Elex) report IDs starting with "EA10S", e.g. "EA10S1801" */
+export const isElexIdentifier = (s: string | undefined): boolean =>
+    isValidIdentifier(s) && s.startsWith('EA10S')
+
 const getCrypto = (): ICryptoBinding => {
     let crypto = BindingsFactory.getInstance()?.getBinding()?.crypto
     if (!crypto)

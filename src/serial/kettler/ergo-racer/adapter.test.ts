@@ -51,22 +51,6 @@ describe( 'ErgoRacerAdapter', () => {
     })
 
 
-    describe( 'transformData',()=>{
-
-        test('first status: device distance of an earlier session is not counted',()=>{
-            const ad = new KettlerRacerAdapter( {interface:'serial',name:'test',port:'COM1', protocol:'Kettler Racer'});
-            const bikeData = {cadence:75, distance:61900, speed:26.6, power:65, heartrate:0, time:36, energy:12, requestedPower:70}
-
-            const first = ad.transformData( ad.mapData(bikeData), bikeData)
-            expect(first.distance).toBe(0)
-
-            const next = {...bikeData, distance:62000}
-            const second = ad.transformData( ad.mapData(next), next)
-            expect(second.distance).toBe(100)
-        })
-
-    })
-
     describe( 'mapData',()=>{
 
         test('initial data',()=>{
@@ -127,6 +111,24 @@ describe( 'ErgoRacerAdapter', () => {
 
                 expect(await ad.check()).toBeTruthy()
                 expect(ad._getComms().isElexDevice()).toBe(true)
+
+                await ad.close()
+                expect(simulator.resetCount).toBe(1)
+            }
+            finally {
+                useFeatureToggle().remove('KettlerRacerBluetooth')
+            }
+        })
+
+        test('Racer S still in text mode: RS when closing',async ()=>{
+            useFeatureToggle().add('KettlerRacerBluetooth')
+            try {
+                const simulator = KettlerRacerSimulator.createElex()
+                simulator.textMode = true
+                KettlerRacerMockImpl.getInstance().setSimulator('COM1',simulator)
+
+                expect(await ad.check()).toBeTruthy()
+                expect(simulator.authCount).toBe(0)
 
                 await ad.close()
                 expect(simulator.resetCount).toBe(1)

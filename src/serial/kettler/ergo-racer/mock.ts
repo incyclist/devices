@@ -120,6 +120,7 @@ export class KettlerRacerSimulator {
     elexId: string = 'EA10S1201'
     elexFirmware: number = 0x1201
     resetCount: number = 0
+    authCount: number = 0
 
     static createElex(): KettlerRacerSimulator {
         const simulator = new KettlerRacerSimulator()
@@ -217,6 +218,7 @@ export class KettlerRacerMockBinding extends MockPortBinding {
 
             switch (messageId) {
                 case ElexMessage.Authentication:
+                    this.simulator.authCount++
                     if (payload.length===18 && buildAuthPayload(payload.subarray(0,2)).equals(payload))
                         answer(Buffer.alloc(18,7))
                     break
