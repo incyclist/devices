@@ -301,6 +301,100 @@ describe('BLE-SmartTrainer',()=>{
 
         })
 
+        const pedal = (c:any, data:any) => {
+            jest.advanceTimersByTime(1000)
+            c.updateData({slope:0,speed:20,isPedalling:true,power:150,pedalRpm:90,...data})
+        }
+        const noCadence = (c:any, power=150) => pedal(c,{isPedalling:false,pedalRpm:0,power})
+
+        describe('without cadence',()=>{
+            beforeEach( ()=>{ setupMocks(cm,{startGear:12}) })
+
+            test('the slope of the route is sent to the trainer',()=>{
+                noCadence(cm)
+                expect(cm.sendBikeUpdate({slope:3})).toEqual({slope:3})
+            })
+
+            test('gear changes are added to the slope',()=>{
+                noCadence(cm)
+                cm.sendBikeUpdate({slope:3})
+
+                expect(cm.sendBikeUpdate({gearDelta:1})).toEqual({slope:3.5})
+                expect(cm.sendBikeUpdate({gearDelta:2})).toEqual({slope:4.5})
+                expect(cm.sendBikeUpdate({refresh:true})).toEqual({slope:4.5})
+                expect(cm.getData().gearStr).toBe('15')
+            })
+
+            test('the slope offset is limited',()=>{
+                setupMocks(cm,{startGear:1})
+                noCadence(cm)
+                cm.sendBikeUpdate({slope:0})
+
+                expect(cm.sendBikeUpdate({gearDelta:23})).toEqual({slope:6})
+            })
+
+            test('target power is used as soon as there is cadence, approached in two steps',()=>{
+                noCadence(cm,100)
+                cm.sendBikeUpdate({slope:3})
+
+                pedal(cm,{power:100})
+                const first = cm.sendBikeUpdate({slope:3})
+                pedal(cm,{power:100})
+                const second = cm.sendBikeUpdate({slope:3})
+
+                expect(first.slope).toBeUndefined()
+                expect(first.targetPower).toBeGreaterThan(100)
+                expect(second.targetPower).toBeCloseTo(100+2*(first.targetPower-100),0)
+            })
+
+            test('a short loss of cadence does not change to the slope',()=>{
+                pedal(cm,{})
+                cm.sendBikeUpdate({slope:3})
+
+                noCadence(cm)
+                expect(cm.sendBikeUpdate({slope:3}).slope).toBeUndefined()
+            })
+
+            test('the target power is released when the rider stops',()=>{
+                pedal(cm,{})
+                cm.sendBikeUpdate({slope:3})
+
+                noCadence(cm,0)
+                cm.sendBikeUpdate({slope:3})
+                jest.advanceTimersByTime(3000)
+
+                expect(cm.sendBikeUpdate({slope:3})).toEqual({slope:3})
+            })
+        })
+
+        test('the bike type is used for the target power',()=>{
+            const target = (type:string) => {
+                bikeType = type
+                const c:any = new SmartTrainerCyclingMode(adapter)
+                setupMocks(c)
+                pedal(c,{})
+                return c.sendBikeUpdate({slope:0}).targetPower
+            }
+
+            expect(target('Mountain')).toBeGreaterThan(target('Race'))
+            bikeType = 'Race'
+        })
+
+        test('cadence is smoothed',()=>{
+            setupMocks(cm)
+            pedal(cm,{pedalRpm:90})
+            pedal(cm,{pedalRpm:100})
+
+            expect(cm['smoothedCadence']).toBeCloseTo(96)
+        })
+
+        test('Mixed limits the number of gears',()=>{
+            cm.getSetting = jest.fn( (key) => key==='virtshift' ? 'Mixed' : undefined)
+
+            cm.sendBikeUpdate({slope:0})
+            expect(cm.sendBikeUpdate({gearDelta:30})).toEqual({slope:6})
+        })
+
         test.skip('start pedalling',()=>{
 
             setupMocks(cm,{startGear:13})

@@ -8,6 +8,10 @@ import { intVal } from "../utils/utils.js";
 export type VirtshiftMode = 'Disabled' |  'SlopeDelta' | 'Adapter' | 'Simulated';
 
 const MIN_POWER = 25;
+const SLOPE_PER_GEAR = 0.5              // % slope per gear when shifting is done by modifying the slope
+const MAX_SLOPE_GEARS = 12              // limit of the gears that are added to the slope
+const CADENCE_LOST_TIMEOUT = 3000       // ms without cadence before simulated shifting uses the slope
+const CADENCE_SMOOTHING = 0.6           // share of a cadence change that is applied per second
 export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase implements ICyclingMode {
 
     protected static config ={
@@ -29,8 +33,14 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
     protected simSlope?: number
     protected maintainPower?: number
     protected prevData?:any
-    protected prevEkin?: number
     protected prevSimPower?: number
+
+    protected isRamping = false
+    protected smoothedCadence?: number
+    protected tsSmoothedCadence?: number
+    protected hadCadence = false
+    protected tsCadenceLost?: number
+    protected tsDegraded?: number       // set while simulated shifting has to use the slope, due to missing cadence
 
     protected readonly gearRatios = [
         0.75, 0.87, 0.99, 1.11, 1.23, 1.38, 1.53, 1.68, 1.86, 2.04, 2.22, 2.40,
@@ -63,7 +73,7 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
             return {reset:true} 
         }        
 
-        if (request.slope===undefined && request.refresh && this.prevRequest) {
+        if (request.slope===undefined && request.refresh && this.prevRequest && !this.isDegraded()) {
             return this.prevRequest
         }
 
@@ -166,25 +176,85 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
     }
 
     protected getSlopeDelta()  {
-        return this.gearDelta*0.5
+        return this.gearDelta*SLOPE_PER_GEAR
+    }
+
+    protected limitSlopeGears(gears:number):number {
+        return Math.max(-MAX_SLOPE_GEARS, Math.min(MAX_SLOPE_GEARS, gears))
+    }
+
+    protected isDegraded():boolean {
+        return this.tsDegraded!==undefined && this.getVirtualShiftMode()==='Simulated'
+    }
+
+    // simulated shifting needs the cadence to calculate the target power. While there is none, the gears are
+    // added to the slope instead, so that gears and the slope of the route still have an effect
+    protected checkCadenceAvailability() {
+        if (this.getVirtualShiftMode()!=='Simulated')
+            return
+
+        const now = Date.now()
+        const available = this.data?.isPedalling && (this.data?.pedalRpm??0)>0
+
+        if (available) {
+            this.hadCadence = true
+            delete this.tsCadenceLost
+            if (this.tsDegraded!==undefined) {
+                const degradedSec = Math.round((now-this.tsDegraded)/1000)
+                this.logEvent({message:'virtual shifting restored', device:this.adapter?.getName(), degradedSec, gear:this.gear})
+                delete this.tsDegraded
+            }
+            return
+        }
+
+        this.tsCadenceLost = this.tsCadenceLost??now
+        const timedOut = !this.hadCadence || (now-this.tsCadenceLost)>=CADENCE_LOST_TIMEOUT
+
+        if (this.tsDegraded===undefined && timedOut) {
+            this.tsDegraded = now
+            // the next target power has to be approached gradually again
+            delete this.prevSimPower
+            delete this.smoothedCadence
+            this.isRamping = false
+            this.logEvent({message:'virtual shifting degraded', device:this.adapter?.getName(), reason:'no-cadence', gear:this.gear})
+        }
+    }
+
+    protected checkSlopeWithoutCadence(request: UpdateRequest, newRequest: UpdateRequest) {
+        const slope = request.slope??this.data.slope??0
+        const gear = this.gear??0
+        const startGear = Number(this.getSetting('startGear')??gear)
+        const offset = this.limitSlopeGears(gear-startGear)*SLOPE_PER_GEAR
+
+        delete request.slope
+        delete newRequest.targetPower
+        this.checkSlopeWithOffset(slope, offset, newRequest)
+        this.simSlope = this.getAdjustedSlope(this.data.slope??0)
+    }
+
+    protected getAdjustedSlope(slope:number):number {
+        try {
+            const slopeAdj = slope>=0 ? this.getSetting('slopeAdj') : this.getSetting('slopeAdjDown')
+            if (slopeAdj!==undefined)
+                return slope * slopeAdj/100
+        }
+        catch {
+            // use the unadjusted slope
+        }
+        return slope
+    }
+
+    protected checkSlopeWithOffset(slope:number, offset:number, newRequest: UpdateRequest) {
+        this.data.slope = Number.parseFloat(slope.toFixed(1))
+        newRequest.slope = this.getAdjustedSlope(this.data.slope + offset)
     }
 
     protected checkSlopeWithSlopeDelta(request: UpdateRequest, newRequest: UpdateRequest={}) { 
         if (request.slope!==undefined) {
-            const targetSlope = newRequest.slope = Number.parseFloat(request.slope.toFixed(1))
-            this.data.slope = newRequest.slope;
-
-            const requestedSlope = targetSlope + this.getSlopeDelta();
-            try {
-                const slopeAdj = requestedSlope>=0 ? this.getSetting('slopeAdj') : this.getSetting('slopeAdjDown')               
-                newRequest.slope = slopeAdj!==undefined ? requestedSlope * slopeAdj / 100 : requestedSlope
-            }
-            catch {
-                console.error('# Error calculating requested slope');
-            }
-            
+            this.checkSlopeWithOffset(request.slope, this.getSlopeDelta(), newRequest)
         }
     }
+
     protected checkSlopeWithSimulatedShifting(request: UpdateRequest, newRequest: UpdateRequest={}) { 
         // simPower already set
         if (this.simPower)
@@ -195,6 +265,10 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
             return
         }
 
+        if (this.isDegraded()) {
+            this.checkSlopeWithoutCadence(request,newRequest)
+            return
+        }
 
         if (request.slope===undefined ) {
             // console.log('# set simulated power (same slope):', {simPower:this.simPower, gear:this.gear, simSlope:this.simSlope, routeSlope:this.data.slope, cadence:this.data.pedalRpm, power:this.data.power})                    
@@ -206,15 +280,7 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
             delete request.slope
             delete newRequest.slope;
 
-            this.simSlope = this.data.slope;
-            try {
-                const slopeAdj = this.simSlope>=0 ? this.getSetting('slopeAdj') : this.getSetting('slopeAdjDown')
-                if (slopeAdj!==undefined)
-                    this.simSlope = this.simSlope * slopeAdj/100
-            }
-            catch {
-
-            }
+            this.simSlope = this.getAdjustedSlope(this.data.slope)
             this.calculateSimulatedPower('slope')
             this.verifySimPower()
         }
@@ -272,53 +338,46 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
             return
 
         const m = this.adapter?.getWeight()??85
-        const vCurrent = this.data.speed * 1000 / 3600;
-        const eKinCurrent = m * vCurrent * vCurrent / 2;
-
-
-        const cadence = this.data?.pedalRpm??0
+        const rpm = this.data?.pedalRpm??0
+        const cadence = rpm>0 ? (this.smoothedCadence??rpm) : 0
         const gear = this.gear??1
         const simSlope = this.simSlope??0
 
         if (cadence>0) {
             const virtualSpeed = calculateVirtualSpeed(cadence, this.gearRatios[gear-1])*3.6;
-            const v = virtualSpeed/3.6
 
             // power required to maintain current cadence at given slope   
-            const newPower = calc.calculatePower(m, virtualSpeed/3.6, simSlope);
+            const bikeType = this.getSetting('bikeType')?.toLowerCase()
+            const newPower = calc.calculatePower(m, virtualSpeed/3.6, simSlope, {bikeType});
             const prevPower = this.data.power;
             const prev= (this.prevSimPower??prevPower??0)
             const delta = newPower-prev
+            let reason = changed ? `${changed} change` : 'mothing changed'
 
 
-            if (!this.prevEkin  && this.data.isPedalling )  {
-                // starting ...
-                this.simPower = prev+delta/2 // 2 seconds to adjust
-                this.simPower = Math.max(newPower, prevPower);
-                this.prevEkin = m * v*v/2
-                this.logEvent({message:'set simulated power (starting)', target:this.simPower, gear:this.gear, simSlope:this.simSlope, routeSlope:this.data.slope,prevTarget:this.prevSimPower,  actualPower:prevPower, newPower})
+            if (this.prevSimPower===undefined && this.data.isPedalling )  {
+                // starting or resuming: approach the target in two steps, beginning at the current power
+                this.simPower = prev+delta/2
+                this.isRamping = true
+                reason = 'starting'
             }
             else if (changed==='gear') {
                 this.simPower = prev+delta // immediate adjustment
-                this.prevEkin = m * v*v/2
-                this.logEvent({message:'set simulated power (gear change)', target:this.simPower, gear:this.gear, simSlope:this.simSlope, routeSlope:this.data.slope,prevTarget:this.prevSimPower,  actualPower:prevPower, newPower})
-
+                this.isRamping = false
+            }
+            else if (this.isRamping) {
+                this.simPower = newPower
+                this.isRamping = false
             }
             else if (changed==='slope' || changed==='cadence') {
                 const adjustTime = (this.simSlope??0) < 0 ? 5 : 3
                 this.simPower = prev+delta/adjustTime // 3 seconds to adapt
-                this.logEvent({message:`set simulated power (${changed} change)`, target:this.simPower, gear:this.gear, simSlope:this.simSlope, routeSlope:this.data.slope,prevTarget:this.prevSimPower,  actualPower:prevPower, newPower})
             }
-            else { // nothing changed
-                this.logEvent({message:`set simulated power (mothing changed)`, target:this.simPower, gear:this.gear, simSlope:this.simSlope, routeSlope:this.data.slope,prevTarget:this.prevSimPower,  actualPower:prevPower, newPower})
-            }
+            this.logEvent({message:`set simulated power (${reason})`, target:this.simPower, gear:this.gear, simSlope:this.simSlope, routeSlope:this.data.slope,prevTarget:this.prevSimPower,  actualPower:prevPower, newPower})
             
         }
         else {
             delete this.simPower
-            if (this.data.speed<5) {
-                delete this.prevEkin
-            }
         }
 
     }
@@ -331,7 +390,7 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
             case 'SlopeDelta':
                 if (request.gearDelta!==undefined) {
 //                    console.log(new Date().toISOString(), '# slopeDelta', request.gearDelta, 'from', this.gear   )
-                    this.gearDelta += request.gearDelta;
+                    this.gearDelta = this.limitSlopeGears(this.gearDelta + request.gearDelta);
                     request.slope = this.data.slope; // force slope to be reprocessed
 
                     delete request.gearDelta
@@ -358,7 +417,9 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
 
                     this.logEvent( {message:'gear changed', gear:this.gear, oldGear})
                     this.data.gearStr = this.getGearString()
-                    this.calculateSimulatedPower('gear')
+                    if (!this.isDegraded()) {
+                        this.calculateSimulatedPower('gear')
+                    }
                     if (this.simPower!==undefined) {                        
                         newRequest.targetPower = this.simPower                        
                     }
@@ -505,7 +566,25 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
             this.gear = Number(this.getSetting('startGear')??0)
             data.gearStr = this.getGearString()
         }
+        this.smoothCadence(data.pedalRpm)
         return data
+    }
+
+    // the cadence of a trainer can be noisy, and the target power changes a lot with every rpm
+    protected smoothCadence(cadence?:number) {
+        const now = Date.now()
+        const seconds = (now-(this.tsSmoothedCadence??now))/1000
+        this.tsSmoothedCadence = now
+
+        if (!cadence) {
+            delete this.smoothedCadence
+        }
+        else if (this.smoothedCadence===undefined) {
+            this.smoothedCadence = cadence
+        }
+        else {
+            this.smoothedCadence += (cadence-this.smoothedCadence) * Math.min(1, CADENCE_SMOOTHING*seconds)
+        }
     }
 
     getData(): Partial<IncyclistBikeData> {
@@ -532,6 +611,8 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
 
         delete this.simPower
         try {
+
+            this.checkCadenceAvailability()
 
             const req = this.checkForResetOrEmpty(request)
             if (req) {
