@@ -2,7 +2,6 @@ import ICyclingMode, { CyclingModeConfig, CyclingModeProperyType, UpdateRequest 
 import PowerBasedCyclingModeBase from "./power-base.js";
 import { IAdapter, IncyclistBikeData } from "../types/index.js";
 import calc, { calculateVirtualSpeed } from "../utils/calculations.js";
-import { useFeatureToggle } from "../features/index.js";
 import { intVal } from "../utils/utils.js";
 
 
@@ -460,10 +459,6 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
     protected getVirtualShiftMode():VirtshiftMode {
 
         try {
-            if (!this.getFeatureToogle().has('VirtualShifting')) {
-                return 'Disabled'
-            }
-
             const virtshiftMode = this.getSetting('virtshift');
 
             if (virtshiftMode === 'Disabled') {
@@ -588,10 +583,6 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
         }
 
         return this.gear?.toString()        
-    }   
-
-    protected getFeatureToogle() {
-        return useFeatureToggle()
     }
 
 }

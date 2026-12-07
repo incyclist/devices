@@ -1,5 +1,5 @@
 
-export type Feature = 'VirtualShifting' | 'VirtualShiftingFC82' | 'KettlerRacerBluetooth'
+export type Feature = 'VirtualShiftingFC82' | 'KettlerRacerBluetooth'
 
 export class FeatureToggle {
 

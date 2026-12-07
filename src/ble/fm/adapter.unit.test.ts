@@ -774,6 +774,8 @@ describe('BleFmAdapter',()=>{
                 setTargetResistanceLevel: jest.fn().mockResolvedValue(true),
                 isReady: jest.fn().mockReturnValue(true),
                 isReconnectBusy: jest.fn().mockReturnValue(false),
+                supportsVirtualShifting: jest.fn().mockReturnValue(false),
+                supportsVirtualShiftingViaFC82: jest.fn().mockReturnValue(false),
             }
             adapter = new BleFmAdapter({interface:'ble', name:'Bike', address:'1111', protocol:'fm'})
             adapter.getSensor = jest.fn().mockReturnValue(sensor)
