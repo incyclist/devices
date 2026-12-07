@@ -113,46 +113,55 @@ export class ElexFrameParser {
             case 'idle':
                 if (byte === STX)
                     this.reset()
-                return
-            case 'body': {
-                if (!this.escaped && byte === STX) {
-                    this.reset()
-                    return
-                }
-                if (!this.escaped && byte === ETX) {
-                    this.state = 'crcHi'
-                    return
-                }
-                const b = this.unescape(byte)
-                if (b === undefined)
-                    return
-                this.crc = crcUpdate(this.crc, b)
-                this.body.push(b)
-                return
-            }
-            case 'crcHi': {
-                const b = this.unescape(byte)
-                if (b === undefined)
-                    return
-                this.frameCrc = b << 8
-                this.state = 'crcLo'
-                return
-            }
-            case 'crcLo': {
-                const b = this.unescape(byte)
-                if (b === undefined)
-                    return
-                this.frameCrc |= b
-                this.state = 'idle'
-                if (this.frameCrc !== this.crc || this.body.length < 5)
-                    return
-                const length = this.body[4]
-                return {
-                    messageId: this.body[1],
-                    subType: this.body[2],
-                    payload: Buffer.from(this.body.slice(5, 5 + length))
-                }
-            }
+                return undefined
+            case 'body':
+                this.feedBody(byte)
+                return undefined
+            case 'crcHi':
+                this.feedCrcHi(byte)
+                return undefined
+            case 'crcLo':
+                return this.feedCrcLo(byte)
+        }
+    }
+
+    protected feedBody(byte: number): void {
+        if (!this.escaped && byte === STX) {
+            this.reset()
+            return
+        }
+        if (!this.escaped && byte === ETX) {
+            this.state = 'crcHi'
+            return
+        }
+        const b = this.unescape(byte)
+        if (b === undefined)
+            return
+        this.crc = crcUpdate(this.crc, b)
+        this.body.push(b)
+    }
+
+    protected feedCrcHi(byte: number): void {
+        const b = this.unescape(byte)
+        if (b === undefined)
+            return
+        this.frameCrc = b << 8
+        this.state = 'crcLo'
+    }
+
+    protected feedCrcLo(byte: number): ElexFrame | undefined {
+        const b = this.unescape(byte)
+        if (b === undefined)
+            return undefined
+        this.frameCrc |= b
+        this.state = 'idle'
+        if (this.frameCrc !== this.crc || this.body.length < 5)
+            return undefined
+        const length = this.body[4]
+        return {
+            messageId: this.body[1],
+            subType: this.body[2],
+            payload: Buffer.from(this.body.slice(5, 5 + length))
         }
     }
 }

@@ -82,6 +82,9 @@ export async function prepareConnection(port: SerialPortStream, props: ElexHands
     let lines: string[] = []
     let partial = ''
 
+    // listeners of waitFor(), informed whenever new data has been received
+    const waiting = new Set<() => void>()
+
     const onData = (data: Buffer | string) => {
         const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data, 'latin1')
         frames.push(...parser.feed(buffer))
@@ -89,6 +92,7 @@ export async function prepareConnection(port: SerialPortStream, props: ElexHands
         const parts = partial.split(CRLF)
         partial = parts.pop() ?? ''
         lines.push(...parts)
+        waiting.forEach(check => check())
     }
 
     const flush = () => {
@@ -97,15 +101,26 @@ export async function prepareConnection(port: SerialPortStream, props: ElexHands
         frames.splice(0, frames.length)
     }
 
-    const waitFor = async <T>(get: () => T | undefined, timeout: number): Promise<T | undefined> => {
-        const end = Date.now() + timeout
-        while (Date.now() < end) {
-            const value = get()
-            if (value !== undefined)
-                return value
-            await sleep(10)
-        }
-        return undefined
+    // resolves as soon as get() delivers a value (checked on every received data), or with undefined after the timeout
+    const waitFor = <T>(get: () => T | undefined, timeout: number): Promise<T | undefined> => {
+        const value = get()
+        if (value !== undefined)
+            return Promise.resolve(value)
+
+        return new Promise(resolve => {
+            const done = (result: T | undefined) => {
+                clearTimeout(timer)
+                waiting.delete(check)
+                resolve(result)
+            }
+            const check = () => {
+                const v = get()
+                if (v !== undefined)
+                    done(v)
+            }
+            const timer = setTimeout(() => done(undefined), timeout)
+            waiting.add(check)
+        })
     }
 
     const sendText = async (cmd: string, timeout: number): Promise<string | undefined> => {
@@ -121,20 +136,20 @@ export async function prepareConnection(port: SerialPortStream, props: ElexHands
     }
 
     // asks for the ID until a clean answer arrives; late answers of earlier commands are dropped in between
-    const syncText = async (attempts: number, timeout: number): Promise<{ answered: boolean, id?: string }> => {
-        let answered = false
-        for (let i = 0; i < attempts; i++) {
-            const answer = await sendText('ID', timeout)
-            logger?.logEvent({ message: 'text ID probe', answer })
-            if (answer === undefined)
-                return { answered }
-            answered = true
-            if (isValidIdentifier(answer))
-                return { answered, id: answer }
-            await sleep(500)
-            flush()
-        }
-        return { answered }
+    const syncText = async (attempts: number, timeout: number, answered = false): Promise<{ answered: boolean, id?: string }> => {
+        if (attempts <= 0)
+            return { answered }
+
+        const answer = await sendText('ID', timeout)
+        logger?.logEvent({ message: 'text ID probe', answer })
+        if (answer === undefined)
+            return { answered }
+        if (isValidIdentifier(answer))
+            return { answered: true, id: answer }
+
+        await sleep(500)
+        flush()
+        return syncText(attempts - 1, timeout, true)
     }
 
     port.on('data', onData)
@@ -183,5 +198,6 @@ export async function prepareConnection(port: SerialPortStream, props: ElexHands
     }
     finally {
         port.removeListener('data', onData)
+        waiting.clear()
     }
 }
