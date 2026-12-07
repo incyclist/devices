@@ -67,9 +67,6 @@ export default class BleFmAdapter extends BleAdapter<IndoorBikeData,BleFitnessMa
     }
 
     supportsVirtualShifting(): boolean {
-        if (!this.getFeatureToggle().has('VirtualShifting'))
-            return false
-
         // the trainer has shown that it does not apply the hub commands: control it via FTMS instead
         if (this.hubNotApplied)
             return false

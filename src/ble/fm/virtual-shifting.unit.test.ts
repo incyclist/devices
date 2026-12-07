@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import BleFmAdapter from './adapter'
 import BleTacxAdapter from '../tacx/adapter'
 import SmartTrainerCyclingMode from '../../modes/antble-smarttrainer'
@@ -24,13 +24,8 @@ const createAdapter = (services:string[], characteristics:string[] = [], Adapter
 
 describe('virtual shifting via the FC82 service', () => {
 
-    beforeEach(() => {
-        useFeatureToggle().add('VirtualShifting')
-    })
-
     afterEach(() => {
         useFeatureToggle().remove('VirtualShiftingFC82')
-        useFeatureToggle().remove('VirtualShifting')
         vi.restoreAllMocks()
     })
 

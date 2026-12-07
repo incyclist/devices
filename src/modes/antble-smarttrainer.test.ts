@@ -34,7 +34,6 @@ describe('BLE-SmartTrainer',()=>{
 
         const setup = (virtshift:string, supportsVirtualShifting:boolean) => {
             const cm:any = new SmartTrainerCyclingMode(adapter)
-            cm.getFeatureToogle = jest.fn().mockReturnValue({ has: ()=>true })
             cm.getSetting = jest.fn().mockReturnValue(virtshift)
             cm.adapter = { supportsVirtualShifting: ()=>supportsVirtualShifting }
             return cm
@@ -294,9 +293,6 @@ describe('BLE-SmartTrainer',()=>{
                 if (key==='virtshift') return 'Incyclist'
                 return cm.settings[key]
             });
-            c.getFeatureToogle = jest.fn().mockReturnValue( 
-                { has: jest.fn().mockReturnValue(true) }
-            )
         }
             
 
