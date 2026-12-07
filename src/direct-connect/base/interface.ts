@@ -5,16 +5,21 @@ import { DirectConnectBinding, MulticastDnsAnnouncement } from "../bindings/inde
 import { DirectConnectScanProps } from "../types.js";
 import { BleDeviceSettings, BleProtocol, IBleInterface, IBlePeripheral } from '../../ble/types.js';
 import { InteruptableTask,  TaskState } from "../../utils/task.js";
-import { DirectConnectPeripheral } from "./peripheral.js";
-import { beautifyUUID, BleAdapterFactory } from "../../ble/index.js";
+import { DirectConnectPeripheral, OpenBikeControlPeripheral } from "./peripheral.js";
+import { beautifyUUID, BleAdapterFactory, matches } from "../../ble/index.js";
 import { TBleSensor } from "../../ble/base/sensor.js";
 import { InterfaceFactory } from "../../ble/base/types.js";
 import { CSC, CSP } from "../../ble/consts.js";
 import { WAHOO_ADVANCED_FTMS } from "../../ble/wahoo/consts.js";
+import { OBC_SERVICE } from "../../ble/openbikecontrol/consts.js";
 
 const DC_TYPE = 'wahoo-fitness-tnp'
 const DC_PORT = 36866
 const DC_EXPIRATION_TIMEOUT = 10*1000*60 // 10min
+const DC_PROBE_TIMEOUT = 2000             // max time to wait for a TCP probe
+const DC_REPROBE_INTERVAL = 5000          // pause between probes while waiting for a device
+const DC_WAIT_LIFETIME = 5*60*1000        // stop re-probing a device after 5min
+const OBC_TYPE = 'openbikecontrol'
 
 
 interface Announcement {
@@ -55,6 +60,7 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
     protected matching?:Array<string> = []
     protected instance:number
     protected connected: boolean = false;
+    protected pendingWaits: Map<string,{promise:Promise<IBlePeripheral>, cancel:()=>void}> = new Map()
 
     /**
      * Desired state for the mDNS browsers. Deliberately not cleared by disconnect(): discovery
@@ -114,6 +120,8 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
 
 
     createPeripheral(announcement: MulticastDnsAnnouncement): IBlePeripheral {
+        if (announcement.type===OBC_TYPE)
+            return OpenBikeControlPeripheral.create(announcement)
         return DirectConnectPeripheral.create(announcement)
     }
 
@@ -288,6 +296,16 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
             this.addService( service, DC_TYPE )  
 
         } )
+
+        // started after the Direct Connect browser, so that smart trainers are found first
+        this.getBinding().mdns.find( {type:OBC_TYPE},( service:MulticastDnsAnnouncement )=>{
+            // some bindings deliver all announcements to all callbacks
+            if (service.type && service.type!==OBC_TYPE)
+                return
+            if (service.serviceUUIDs?.length && !service.serviceUUIDs.some( uuid=>matches(uuid,OBC_SERVICE)))
+                return
+            this.addService( {...service, type:OBC_TYPE}, OBC_TYPE )  
+        } )
     }
 
     async pauseBackgroundActivity():Promise<void> {
@@ -300,6 +318,7 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
         // than intended, which is far preferable to it silently continuing unnoticed.
         this.backgroundPaused = true
         this.logEvent({message:'pausing background activity'})
+        this.cancelWaits()
 
         try {
             // Releases the mDNS browsers. On mobile this also releases the wifi multicast lock
@@ -434,28 +453,166 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
         return this.logDisabled
     }
 
+    /**
+     * Waits until the device described by `settings` is reachable and returns its peripheral.
+     *
+     * A cached entry (real mDNS observation or a placeholder built from saved settings) is only
+     * returned after its address:port has been probed successfully. Otherwise we keep waiting for
+     * a real mDNS announcement and re-probe periodically (a device that is switched off would
+     * otherwise fail the connect and send the caller into a noisy retry loop).
+     *
+     * Concurrent calls for the same device share one wait.
+     */
     waitForPeripheral(settings:DeviceSettings): Promise<IBlePeripheral> {
+        const key = `${settings.name}|${(settings as BleDeviceSettings).address??''}`
 
-        const peripheral =  this.createPeripheralFromSettings(settings)
-        if (peripheral) return Promise.resolve(peripheral)
+        const pending = this.pendingWaits.get(key)
+        if (pending) return pending.promise
 
-        return new Promise ( (done)=>{
+        let cancel: ()=>void = ()=>{}
+        const promise = new Promise<IBlePeripheral>( (resolve,reject)=> {
+            cancel = this.runWait(key, settings, resolve, reject)
+        })
+        this.pendingWaits.set(key, {promise, cancel})
+        return promise
+    }
 
-            const onDevice = (device:BleDeviceSettings)=>{
+    /**
+     * Settles a specific device's pending wait (if any) without the caller having to know whether
+     * one is even running - used when a start attempt for this device is itself being cancelled
+     * (BleAdapter.stop()/timeout), so the wait doesn't keep that cancellation hanging behind it.
+     */
+    cancelWait(settings:DeviceSettings): void {
+        const key = `${settings.name}|${(settings as BleDeviceSettings).address??''}`
+        this.pendingWaits.get(key)?.cancel()
+    }
 
-                if (device.name===settings.name) {
-                    const peripheral =  this.createPeripheralFromSettings(settings)
-                    if (peripheral) {
-                        this.off('device', onDevice)
-                        done(peripheral)
-                    }
-                }                        
+    protected runWait(key:string, settings:DeviceSettings, resolve:(p:IBlePeripheral)=>void, reject:(err:Error)=>void): ()=>void {
+        const start = Date.now()
+        let probes = 0
+        let lastResult: string|undefined
+        let finished = false
+        let timer: ReturnType<typeof setTimeout>|undefined
+
+        const cleanup = ()=> {
+            finished = true
+            if (timer) clearTimeout(timer)
+            this.off('device', onDevice)
+            this.pendingWaits.delete(key)
+        }
+
+        const succeed = (peripheral:IBlePeripheral, source:'probe'|'mdns')=> {
+            if (finished) return
+            cleanup()
+            this.logEvent({message:'wifi device reachable', device:settings.name, address:(settings as BleDeviceSettings).address??'', source, waitedMs:Date.now()-start, probes})
+            resolve(peripheral)
+        }
+
+        // settles the promise instead of leaving it pending - a cancelled/abandoned wait is still
+        // an outcome a caller is genuinely waiting on (e.g. BleAdapter.stop() awaits this via
+        // startAdapter()'s underlying promise), not something that can be silently dropped
+        const fail = (reason:'cancelled'|'abandoned')=> {
+            if (finished) return
+            cleanup()
+            reject(new Error(`wifi device wait ${reason}`))
+        }
+
+        const onDevice = (device:BleDeviceSettings)=> {
+            if (finished || device.name!==settings.name) return
+            const peripheral = this.createPeripheralFromSettings(settings)
+            if (peripheral) succeed(peripheral,'mdns')
+        }
+
+        const attempt = async (trigger:'start'|'reprobe')=> {
+            if (finished) return
+            const entry = this.findEntry(settings)
+
+            if (entry) {
+                const {address, port} = entry.service
+                const t0 = Date.now()
+                const result = await this.probePort(address, port)
+                if (finished) return
+                probes++
+
+                if (result!==lastResult) {
+                    lastResult = result
+                    this.logEvent({message:'wifi device probe', device:settings.name, address, port, result, durationMs:Date.now()-t0, trigger})
+                }
+
+                if (result==='open' || result==='skipped') {
+                    entry.ts = Date.now()
+                    const peripheral = this.createPeripheralFromSettings(settings)
+                    if (peripheral) return succeed(peripheral,'probe')
+                }
             }
 
-            this.on('device', onDevice)
-        })
-            
+            if (Date.now()-start >= DC_WAIT_LIFETIME) {
+                this.logEvent({message:'wifi device wait abandoned', device:settings.name, address:(settings as BleDeviceSettings).address??'', waitedMs:Date.now()-start, probes})
+                fail('abandoned')
+                return
+            }
+            timer = setTimeout( ()=>{ void attempt('reprobe') }, DC_REPROBE_INTERVAL)
+        }
 
+        this.on('device', onDevice)
+        void attempt('start')
+
+        return ()=>fail('cancelled')
+    }
+
+    /**
+     * Checks if a TCP connection to address:port can be established.
+     * Resolves with 'skipped' if the platform provides no socket binding (older desktop shells),
+     * so that callers fall back to the previous (probe-less) behaviour.
+     */
+    protected probePort(address:string, port:number, timeout:number=DC_PROBE_TIMEOUT): Promise<'open'|'closed'|'timeout'|'error'|'skipped'> {
+        const net = this.getBinding()?.net
+        if (!net?.createSocket || !address) return Promise.resolve('skipped')
+
+        return new Promise( resolve => {
+            let socket: ReturnType<typeof net.createSocket>|undefined
+            let timer: ReturnType<typeof setTimeout>|undefined
+            let settled = false
+
+            const done = (result:'open'|'closed'|'timeout'|'error')=> {
+                if (settled) return
+                settled = true
+                if (timer) clearTimeout(timer)
+                try {
+                    socket?.removeAllListeners()
+                    socket?.on('error',()=>{})
+                    socket?.destroy()
+                }
+                catch { /* ignore */ }
+                resolve(result)
+            }
+
+            try {
+                socket = net.createSocket()
+                socket.once('connect', ()=>done('open'))
+                socket.once('error', (err:any)=> done( err?.code==='ETIMEDOUT' ? 'timeout' : 'closed'))
+                socket.once('timeout', ()=>done('timeout'))
+                timer = setTimeout( ()=>done('timeout'), timeout)
+                socket.connect(port, address)
+            }
+            catch (err:any) {
+                this.logError(err,'probePort')
+                done('error')
+            }
+        })
+    }
+
+    protected findEntry(settings:DeviceSettings):Announcement|undefined {
+        const bleSettings = settings as BleDeviceSettings
+        const all = this.getAll()
+        return (bleSettings.address && all.find(a=>a.service.name===settings.name && a.service.address===bleSettings.address))
+            || all.find(a=>a.service.name === settings.name)
+    }
+
+    protected cancelWaits() {
+        const waits = Array.from(this.pendingWaits.values())
+        waits.forEach( w=>w.cancel() )
+        this.pendingWaits.clear()
     }
 
 
@@ -482,7 +639,9 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
         const announced = this.getAll();
         this.matching = announced.map(a => a.service.name);
 
-        announced.forEach(a => {
+        // placeholders built from saved settings are unverified (the device might be switched off) -
+        // they are only handed out by waitForPeripheral() after a successful probe
+        announced.filter(a => a.source!=='known-device').forEach(a => {
             this.emitDevice(a.service);
         });
     }
@@ -534,6 +693,10 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
         try {
             service.transport = this.getName();
 
+            // OpenBikeControl announces its service UUIDs in a different TXT record than Direct Connect
+            if (service.type===OBC_TYPE && !service.serviceUUIDs?.length)
+                service.serviceUUIDs = [OBC_SERVICE]
+
             // exact match (same name AND same address): a refresh/heartbeat of an entry we already
             // track, not a new device
             const sameAddress = this.findByNameAndAddress(service.name, service.address)
@@ -584,11 +747,21 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
         const idx = this.services.indexOf(sameAddress)
         const wasKnownDevicePlaceholder = sameAddress.source==='known-device'
         const nextSource = (wasKnownDevicePlaceholder && src!=='known-device') ? src : sameAddress.source
-        this.services[idx] = {ts:Date.now(),service,source:nextSource}
+
+        // an announcement without services (e.g. from the unfiltered browser) must not replace one with services
+        const hadServices = sameAddress.service.serviceUUIDs?.length>0
+        const hasServices = service.serviceUUIDs?.length>0
+        this.services[idx] = {ts:Date.now(),service: (hadServices && !hasServices) ? sameAddress.service : service,source:nextSource}
 
         if (src!=='known-device' && wasKnownDevicePlaceholder) {
             this.logEvent({message:'device re-announced',device:service.name, announcement:service, source})
             this.emitDevice(service)
+        }
+        else if (!hadServices && hasServices) {
+            // first announcement with services (e.g. an OpenBikeControl device that was already seen by the unfiltered browser)
+            this.logEvent({message:'device announced',device:service.name, announcement:service, source})
+            this.emitDevice(service)
+            this.matching?.push(service.name)
         }
     }
 
@@ -597,6 +770,10 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
     private announceNewEntry(service:MulticastDnsAnnouncement, src:string, source:string|undefined, message:string) {
         this.services.push( {ts:Date.now(),service,source:src} )
         if ( !service.serviceUUIDs?.length)
+            return;
+
+        // unverified placeholder: cached for waitForPeripheral(), but not announced
+        if (src==='known-device')
             return;
 
         this.logEvent({message,device:service.name, announcement:service, source})
@@ -696,7 +873,8 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
         return details[0].class
     }
     protected createAnnouncementFromSettings(settings: BleDeviceSettings): MulticastDnsAnnouncement {
-        if (settings.protocol && settings.address) {
+        // OpenBikeControl devices don't use a fixed port, they can only be connected once announced
+        if (settings.protocol && settings.address && settings.protocol!=='openbikecontrol') {
             const announcement:MulticastDnsAnnouncement = {
                 name: settings.name,
                 address: settings.address, 

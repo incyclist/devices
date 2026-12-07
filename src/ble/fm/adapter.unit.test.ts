@@ -485,6 +485,70 @@ describe('BleFmAdapter',()=>{
     // showed the entire checkCapabilities()/establishControl()/requestControl() sequence firing
     // twice, ~4ms apart, producing two concurrent RequestControl BLE writes that collided at the
     // GATT layer.
+    describe('sendUpdate / isReconnecting - while the trainer sensor reconnects',()=>{
+        let adapter: any
+        let sensor: any
+        let zwiftPlay: any
+
+        beforeEach( ()=>{
+            adapter = new BleFmAdapter({interface:'ble', name:'JUSTO 2', address:'1111', protocol:'fm'})
+            sensor = {
+                isReconnectBusy: jest.fn().mockReturnValue(true),
+                isReady: jest.fn().mockReturnValue(false),
+                setSlope: jest.fn().mockRejectedValue(new Error('not connected')),
+                setTargetPower: jest.fn().mockRejectedValue(new Error('not connected')),
+            }
+            zwiftPlay = {
+                setIncline: jest.fn().mockResolvedValue(undefined),
+                setGearRatio: jest.fn().mockResolvedValue(2.5),
+                initHubService: jest.fn().mockResolvedValue(true),
+                resetHubState: jest.fn(),
+            }
+            adapter.device = sensor
+            adapter.zwiftPlay = zwiftPlay
+            adapter.started = true
+            adapter.stopped = false
+            adapter.capabilities = [IncyclistCapability.Power, IncyclistCapability.Control]
+            adapter.logEvent = jest.fn()
+            adapter.getCyclingMode = jest.fn().mockReturnValue({
+                buildUpdate: jest.fn().mockReturnValue({slope:1, gearRatio:2.5, isHub:true}),
+                confirmed: jest.fn(),
+                getName: jest.fn().mockReturnValue('SIM'),
+            })
+        })
+
+        test('isReconnecting() reports the reconnect state of the sensor',()=>{
+            expect(adapter.isReconnecting()).toBe(true)
+            sensor.isReconnectBusy.mockReturnValue(false)
+            expect(adapter.isReconnecting()).toBe(false)
+        })
+
+        test('isReconnecting() is false without a sensor',()=>{
+            adapter.device = undefined
+            expect(adapter.isReconnecting()).toBe(false)
+        })
+
+        test('hub gear/incline writes are skipped, without initializing the hub and without logging an error',async ()=>{
+            await adapter.sendUpdate({slope:1})
+
+            expect(zwiftPlay.setIncline).not.toHaveBeenCalled()
+            expect(zwiftPlay.setGearRatio).not.toHaveBeenCalled()
+            expect(zwiftPlay.initHubService).not.toHaveBeenCalled()
+            expect(adapter.logEvent).not.toHaveBeenCalledWith(expect.objectContaining({message:'error'}))
+            expect(adapter.logEvent).toHaveBeenCalledWith(expect.objectContaining({message:'send bike update skipped', reason:'reconnect in progress'}))
+        })
+
+        test('writes are sent again once the reconnect has completed',async ()=>{
+            sensor.isReconnectBusy.mockReturnValue(false)
+            adapter.isHubInitialized = true
+
+            await adapter.sendUpdate({slope:1})
+
+            expect(zwiftPlay.setIncline).toHaveBeenCalledWith(1)
+            expect(zwiftPlay.setGearRatio).toHaveBeenCalledWith(2.5)
+        })
+    })
+
     describe('restart - resets virtual shifting hub state',()=>{
 
         test('clears the zwift play hub state and hub-initialized flag before the base restart runs',async ()=>{
@@ -644,5 +708,172 @@ describe('BleFmAdapter',()=>{
             expect(sensor.reset).toHaveBeenCalledTimes(1)
         })
 
+        test('stop() interrupts a still-pending waitForPeripheral() instead of being stuck behind its own, much longer, timeout',async ()=>{
+            setupMocks(adapter)
+            emitDataContinuously()
+            sensor.hasPeripheral = jest.fn().mockReturnValue(false)
+
+            // the interface's own wait never settles on its own (e.g. the device isn't reachable
+            // yet) - only cancelWait() (called via the task's onCancel hook) can unstick it, the
+            // same way the real DirectConnectInterface's cancelWait() settles its own pending wait
+            let rejectWait: (err:Error)=>void
+            ble.waitForPeripheral = jest.fn().mockReturnValue(new Promise( (_,reject) => { rejectWait = reject }))
+            ble.cancelWait = jest.fn( ()=> rejectWait(new Error('cancelled')))
+
+            const p1 = adapter.start({timeout:5000})
+            await sleep(20)
+            expect(ble.waitForPeripheral).toHaveBeenCalled()
+
+            const stopPromise = adapter.stop()
+            await sleep(20)
+
+            expect(ble.cancelWait).toHaveBeenCalledWith(adapter['settings'])
+
+            // stop() must not actually be waiting on the real 5+ minute lifetime of that wait -
+            // this only passes because something settles the underlying promise; with no cancelWait
+            // wired up, this would still be pending and the test would time out
+            await stopPromise
+            await p1.catch(()=>{})
+        })
+
+        test('stop() does not wait forever if a pending wait cannot be interrupted at all',async ()=>{
+            setupMocks(adapter)
+            emitDataContinuously()
+            sensor.hasPeripheral = jest.fn().mockReturnValue(false)
+            adapter['getStopWaitBound'] = jest.fn().mockReturnValue(50)
+
+            // no cancelWait on this interface (e.g. plain BLE, which has no comparable internal
+            // wait today) and the wait itself never settles - runStop()'s bound is the only thing
+            // that can still unstick stop() here
+            ble.waitForPeripheral = jest.fn().mockReturnValue(new Promise(()=>{}))
+
+            const p1 = adapter.start({timeout:5000})
+            await sleep(20)
+            expect(ble.waitForPeripheral).toHaveBeenCalled()
+
+            await adapter.stop() // must return (bound by getStopWaitBound()), not hang
+
+            p1.catch(()=>{})
+        })
+
+    })
+
+    describe('unsupported cycling mode (INC-66)',()=>{
+        let adapter: any
+        let sensor: any
+
+        const setFeatures = (features:any) => { sensor.features = features }
+
+        beforeEach( ()=>{
+            sensor = {
+                features: undefined,
+                getSupportedSports: jest.fn().mockReturnValue(['cycling']),
+                getFitnessMachineFeatures: jest.fn(),
+                setSlope: jest.fn().mockResolvedValue(true),
+                setTargetPower: jest.fn().mockResolvedValue(true),
+                setTargetResistanceLevel: jest.fn().mockResolvedValue(true),
+                isReady: jest.fn().mockReturnValue(true),
+                isReconnectBusy: jest.fn().mockReturnValue(false),
+            }
+            adapter = new BleFmAdapter({interface:'ble', name:'Bike', address:'1111', protocol:'fm'})
+            adapter.getSensor = jest.fn().mockReturnValue(sensor)
+            adapter.device = sensor
+            adapter.logEvent = jest.fn()
+        })
+
+        test('before features are known, SIM mode is kept',()=>{
+            adapter.setCyclingMode('Smart Trainer')
+            expect(adapter.getCyclingMode().getName()).toBe('Smart Trainer')
+            expect(adapter.isModeSupported('Smart Trainer')).toBe(true)
+        })
+
+        test('after features are known, SIM mode is replaced by the default mode and the replacement is reported',async ()=>{
+            adapter.setCyclingMode('Smart Trainer')
+            const onReplaced = jest.fn()
+            adapter.on('mode-replaced', onReplaced)
+
+            setFeatures({fitnessMachine:0,targetSettings:0,setPower:false,setSlope:false,setResistance:true})
+            await adapter.checkCapabilities()
+
+            expect(adapter.getCyclingMode().getName()).toBe('Resistance')
+            expect(onReplaced).toHaveBeenCalledWith({requestedMode:'Smart Trainer', newMode:'Resistance'})
+            expect(adapter.logEvent).toHaveBeenCalledWith(expect.objectContaining({
+                message:'cycling mode not supported', requestedMode:'Smart Trainer', newMode:'Resistance', 
+                setSlope:false, setPower:false, setResistance:true, device:'Bike'}))
+        })
+
+        test('a supported mode is not replaced',async ()=>{
+            adapter.setCyclingMode('Smart Trainer')
+            const onReplaced = jest.fn()
+            adapter.on('mode-replaced', onReplaced)
+
+            setFeatures({fitnessMachine:0,targetSettings:0,setPower:true,setSlope:true,setResistance:true})
+            await adapter.checkCapabilities()
+
+            expect(adapter.getCyclingMode().getName()).toBe('Smart Trainer')
+            expect(onReplaced).not.toHaveBeenCalled()
+        })
+
+        test('createOrGetMode() does not keep an unsupported current mode once features are known',()=>{
+            adapter.setCyclingMode('Smart Trainer')
+            setFeatures({fitnessMachine:0,targetSettings:0,setPower:false,setSlope:false,setResistance:true})
+
+            adapter.setCyclingMode('Smart Trainer')
+            expect(adapter.getCyclingMode().getName()).toBe('Resistance')
+        })
+
+        test('auto resistance defaults to on for devices that can not set the slope',async ()=>{
+            setFeatures({fitnessMachine:0,targetSettings:0,setPower:false,setSlope:false,setResistance:true})
+            await adapter.checkCapabilities()
+            expect(adapter.getCyclingMode().isAutoResistance()).toBe(true)
+        })
+
+        test('auto resistance defaults to off for devices that can set the slope',async ()=>{
+            setFeatures({fitnessMachine:0,targetSettings:0,setPower:true,setSlope:true,setResistance:true})
+            await adapter.checkCapabilities()
+            adapter.setCyclingMode('Resistance')
+            expect(adapter.getCyclingMode().isAutoResistance()).toBe(false)
+        })
+
+        test('sendUpdate() never sends the slope if setSlope is not supported, and logs it once',async ()=>{
+            setFeatures({fitnessMachine:0,targetSettings:0,setPower:true,setSlope:false,setResistance:false})
+            adapter.getCyclingMode = jest.fn().mockReturnValue({
+                buildUpdate: jest.fn().mockReturnValue({slope:2, targetPower:100}),
+                confirmed: jest.fn(),
+                getName: jest.fn().mockReturnValue('Smart Trainer'),
+            })
+
+            const res = await adapter.sendUpdate({slope:2},true)
+            await adapter.sendUpdate({slope:3},true)
+
+            expect(sensor.setSlope).not.toHaveBeenCalled()
+            expect(sensor.setTargetPower).toHaveBeenCalledWith(100)
+            expect(res).toEqual({targetPower:100})
+            const skipped = adapter.logEvent.mock.calls.filter( c=>c[0].message==='setSlope skipped')
+            expect(skipped).toHaveLength(1)
+            expect(skipped[0][0]).toMatchObject({reason:'not supported', device:'Bike'})
+        })
+
+        test('sendUpdate() sends the slope if setSlope is supported',async ()=>{
+            setFeatures({fitnessMachine:0,targetSettings:0,setPower:true,setSlope:true,setResistance:false})
+            adapter.getCyclingMode = jest.fn().mockReturnValue({
+                buildUpdate: jest.fn().mockReturnValue({slope:2}),
+                confirmed: jest.fn(),
+                getName: jest.fn().mockReturnValue('Smart Trainer'),
+            })
+            await adapter.sendUpdate({slope:2},true)
+            expect(sensor.setSlope).toHaveBeenCalledWith(2)
+        })
+
+        test('failed resistance updates are counted in the auto resistance summary',async ()=>{
+            setFeatures({fitnessMachine:0,targetSettings:0,setPower:false,setSlope:false,setResistance:true})
+            await adapter.checkCapabilities()
+            const mode = adapter.getCyclingMode()
+            const spy = jest.spyOn(mode,'registerFailedUpdate')
+            sensor.setTargetResistanceLevel.mockResolvedValue(false)
+
+            await adapter.sendUpdate({targetResistance:20},true)
+            expect(spy).toHaveBeenCalled()
+        })
     })
 })

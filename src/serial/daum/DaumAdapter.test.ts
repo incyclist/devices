@@ -1076,6 +1076,12 @@ describe( 'DaumAdapter', ()=>{
             expect(res).toEqual({})
         })
 
+        test('request cannot be built: rejects instead of staying pending',async ()=>{
+            a.getCyclingMode().buildUpdate = jest.fn( ()=> { throw new Error('build failed') })
+
+            await expect(a.sendUpdate({slope:1})).rejects.toThrow('build failed')
+        })
+
         test('no data yet:',async ()=>{
             const b = new DaumAdapter( DEFAULT_SETTINGS,  {userWeight:80, bikeWeight:10});
             const res = await b.sendUpdate({})

@@ -1,7 +1,7 @@
 import { EventEmitter }from "node:events";
 import { DeviceSettings, InterfaceProps } from "../../types/index.js";
 import { EventLogger } from "gd-eventlog";
-import { BleBinding,  BleDeviceSettings,  BleInterfaceState,  BlePeripheralAnnouncement, BleRawPeripheral, BleScanProps,  IBlePeripheral  } from "../types.js";
+import { BleBinding,  BleDeviceSettings,  BleInterfaceState,  BlePeripheralAnnouncement, BleRawPeripheral, BleScanProps,  BleTwinSide, IBlePeripheral  } from "../types.js";
 import { IBleInterface } from '../../ble/types.js';
 import { InteruptableTask, TaskState } from "../../utils/task.js";
 import { BlePeripheral } from "./peripheral.js";
@@ -12,8 +12,20 @@ import { TBleSensor } from "./sensor.js";
 import { BleZwiftPlaySensor } from "../zwift/play/sensor.js";
 import { CSP } from "../consts.js";
 import { BKOOL_SERVICE, isBkoolDeviceName } from "../bkool/consts.js";
+import { ZWIFT_FC82_UUID } from "../fm/consts.js";
+import { useFeatureToggle } from "../../features/index.js";
+import { getSideFromManufacturerData, getSideOfAddress, isZwiftTwinModel } from "../zwift/play/twin.js";
+import { sleep } from "../../utils/utils.js";
 
 const BLE_EXPIRATION_TIMEOUT = 10*1000*60 // 10min
+const DEFAULT_PAUSE_REASON = 'app-background'
+// how long a twin controller gets to report its side before it is listed without one
+const TWIN_SIDE_TIMEOUT = 8000
+// when a controller which has not reported its side is asked once more
+const TWIN_SIDE_REPEAT_DELAY = 30000
+
+// how long waitForPeripheral() scans on its own while the background scan is paused
+const TEMPORARY_SCAN_TIMEOUT = 30*1000
 const BLE_DEFAULT_CONNECT_TIMEOUT = 30*1000; // 30s
 
 let instanceCount = 0
@@ -51,16 +63,25 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     protected logDisabled: boolean
     protected internalEvents: EventEmitter
     protected services: Announcement[] = []
+    protected pendingWaits: Array<{address?:string, name?:string, cancel:()=>void}> = []
     protected incompleteServices: BlePeripheralAnnouncement[] = []
     protected unsupported: BlePeripheralAnnouncement[] = []
     protected expectedServices: string[] = ['180d','1818','1826','6e40fec1']
     protected matching: string[] = []
+    // sides controllers have reported in this session, by address (undefined: asked, but no side reported)
+    protected requestedSides = new Map<string,BleTwinSide|undefined>()
+    // controllers which have been asked a second time, or are going to be
+    protected repeatedSideRequests = new Map<string,ReturnType<typeof setTimeout>>()
 
     /**
      * Desired state for the self-restarting peripheral scan. Deliberately not cleared by
      * disconnect(): the scan must stay suspended across a reconnect until it is resumed.
      */
     protected backgroundPaused: boolean = false
+    // Why the background scan is paused: several independent callers can request a pause (e.g. app in
+    // background, ride in progress). The scan resumes only once all of them have released their pause.
+    protected pauseReasons: Set<string> = new Set()
+    protected pausedSince?: number
 
     protected connectTask: InteruptableTask<TaskState,boolean>
     protected disconnectTask: InteruptableTask<TaskState,boolean>
@@ -267,6 +288,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
                 this.logEvent({message:'disconnect request'});
     
             this.emit('disconnect-request')
+            this.cancelSideRepeats()
             // stop peripheral discovery
             await this.stopPeripheralScan()
     
@@ -414,22 +436,37 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         return this.buildDeviceSettings(this.matching)
     }
 
-    async pauseBackgroundActivity():Promise<void> {
-        if (this.backgroundPaused)
+    async pauseBackgroundActivity(reason:string=DEFAULT_PAUSE_REASON):Promise<void> {
+        if (this.pauseReasons.has(reason))
             return
 
+        this.pauseReasons.add(reason)
+        const alreadyPaused = this.backgroundPaused
         this.backgroundPaused = true
-        this.logEvent({message:'pausing background activity'})
+        this.logEvent({message:'pausing background activity', reason, reasons:Array.from(this.pauseReasons).join(','), interface:'ble'})
 
+        // the scan is already stopped by the first pause
+        if (alreadyPaused)
+            return
+
+        this.pausedSince = Date.now()
         await this.stopPeripheralScan()
     }
 
-    async resumeBackgroundActivity():Promise<void> {
-        if (!this.backgroundPaused)
+    async resumeBackgroundActivity(reason:string=DEFAULT_PAUSE_REASON):Promise<void> {
+        if (!this.pauseReasons.delete(reason))
             return
 
+        const reasons = Array.from(this.pauseReasons).join(',')
+        if (this.pauseReasons.size>0) {
+            this.logEvent({message:'resuming background activity skipped', reason, reasons, interface:'ble'})
+            return
+        }
+
         this.backgroundPaused = false
-        this.logEvent({message:'resuming background activity'})
+        const pausedMs = this.pausedSince ? Date.now()-this.pausedSince : 0
+        delete this.pausedSince
+        this.logEvent({message:'resuming background activity', reason, reasons, pausedMs, interface:'ble'})
 
         // If the interface is not connected right now this is a no-op - the scan will be started
         // by onConnected() once it reconnects, as the guard in startPeripheralScan() now passes.
@@ -474,33 +511,72 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         const peripheral =  this.createPeripheralFromSettings(settings)
         if (peripheral) return Promise.resolve(peripheral)
 
-        
+        return new Promise ( (done,reject)=>{
 
-        return new Promise ( (done)=>{
-
+            // While the background scan is paused nobody would ever announce the device: run a
+            // temporary scan, which must not wait forever either
+            const temporary = this.backgroundPaused
             const wasDiscovering = this.isDiscovering()
-            if (!wasDiscovering)
-                this.startPeripheralScan()
+            const tsStart = Date.now()
+            let timer:ReturnType<typeof setTimeout>|undefined
+
+            const finish = ()=> {
+                this.off('device', onDevice)
+                if (timer) clearTimeout(timer)
+                this.pendingWaits = this.pendingWaits.filter( w=> w!==pending)
+                if (temporary || !wasDiscovering)
+                    this.stopPeripheralScan().catch( ()=>{} )
+            }
+
+            // a cancelled start must not stay behind this wait until its own timeout
+            const pending = {
+                address: settings.address,
+                name: settings.name,
+                cancel: ()=>{
+                    finish()
+                    reject(new Error('peripheral wait cancelled'))
+                }
+            }
+            this.pendingWaits.push(pending)
 
             const onDevice = (device:BleDeviceSettings)=>{
                 if (device.address===settings.address) {
                     const peripheral =  this.createPeripheralFromSettings(device)
 
                     if (peripheral) {
-                        this.off('device', onDevice)
-                        if (!wasDiscovering)
-                            this.stopPeripheralScan()
+                        finish()
+                        if (temporary)
+                            this.logEvent({message:'temporary discovery for peripheral', interface:'ble', device:settings.name, waitedMs:Date.now()-tsStart, found:true})
                         done(peripheral)
                     }
                 }                        
             }
 
             this.on('device', onDevice)
-        })
-            
 
+            if (temporary) {
+                timer = setTimeout( ()=>{
+                    finish()
+                    this.logEvent({message:'temporary discovery for peripheral', interface:'ble', device:settings.name, waitedMs:Date.now()-tsStart, found:false})
+                    reject(new Error('peripheral not found'))
+                }, TEMPORARY_SCAN_TIMEOUT)
+                this.startPeripheralScan(false,true).catch( ()=>{} )
+            }
+            else if (!wasDiscovering)
+                this.startPeripheralScan()
+        })
     }
 
+
+    /**
+     * Rejects the still pending waitForPeripheral() of a device, if there is one, so that a start that is being
+     * cancelled does not have to wait for the end of the wait
+     */
+    cancelWait(settings:BleDeviceSettings):void {
+        this.pendingWaits
+            .filter( w=> settings.address!==undefined ? w.address===settings.address : w.name===settings.name)
+            .forEach( w=> w.cancel())
+    }
 
     createDeviceSetting(service:BlePeripheralAnnouncement):BleDeviceSettings {
         const {peripheral} = service
@@ -509,16 +585,131 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         if (peripheral.address===undefined || peripheral.address==='')
             peripheral.address = peripheral.id || peripheral.name;
 
-        if (service.name==='Zwift Ride' && service.serviceUUIDs.some(  uuid=> matches(uuid,'FC82'))) {
+        // Zwift Ride and Zwift Click v2 only advertise FC82, not the Play service (00000001-19ca-...)
+        const isZwiftFC82Controller = service.name==='Zwift Ride' || service.name==='Zwift Click'
+        if (isZwiftFC82Controller && service.serviceUUIDs.some(  uuid=> matches(uuid,'FC82'))) {
             const protocol = 'zwift-play'
             const {id,name,address} = getPeripheralInfo(peripheral)
-            return {interface:BleInterface.INTERFACE_NAME, protocol, id,name,address}
+            return this.addTwinSide({interface:BleInterface.INTERFACE_NAME, protocol, id,name,address}, service)
         }
 
         const protocol = this.getAdapterFactory().getProtocol(service.serviceUUIDs)
         const {id,name,address} = getPeripheralInfo(peripheral)
         
-        return {interface:BleInterface.INTERFACE_NAME, protocol, id,name,address}
+        return this.addTwinSide({interface:BleInterface.INTERFACE_NAME, protocol, id,name,address}, service)
+    }
+
+    protected addTwinSide(settings:BleDeviceSettings, service:BlePeripheralAnnouncement):BleDeviceSettings {
+        if (settings.protocol!=='zwift-play' || !isZwiftTwinModel(service.name))
+            return settings
+
+        const side = getSideFromManufacturerData(service.manufacturerData) ?? service.side
+        return side ? {...settings, side} : settings
+    }
+
+    // The halves of a twin controller are listed with their side. Where the announcement does not tell it, the
+    // controller is asked before it gets listed
+    protected announce(announcement:BlePeripheralAnnouncement):void {
+        if (!isZwiftTwinModel(announcement.name) || announcement.manufacturerData?.length) {
+            this.addService(announcement)
+            return
+        }
+
+        const address = getAnnouncedAddress(announcement)
+        const known = this.getSavedSide(address) 
+        if (known || this.requestedSides.has(address)) {
+            announcement.side = known ?? this.requestedSides.get(address)
+            this.addService(announcement)
+            return
+        }
+
+        this.identifySide(announcement)
+    }
+
+    // a side which is part of the settings of a known device does not need to be requested again
+    protected getSavedSide(address:string):BleTwinSide|undefined {
+        const adapters = this.getAdapterFactory().getAllInstances?.() ?? []
+        for (const adapter of adapters) {
+            const side = getSideOfAddress(adapter.getSettings(), address)
+            if (side)
+                return side
+        }
+    }
+
+    protected identifySide(announcement:BlePeripheralAnnouncement):void {
+        if (this.isCompleting(announcement))
+            return
+        this.addCompleting(announcement)
+
+        this.requestSide(announcement)
+            .then( side=> {
+                announcement.side = side
+                this.requestedSides.set(getAnnouncedAddress(announcement), side)
+                this.removeCompleting(announcement)
+                this.addService(announcement)
+                if (!side)
+                    this.scheduleSideRepeat(announcement)
+            })
+            .catch( err=> { this.logError(err,'identifySide') })
+    }
+
+    // a request can remain unanswered, so a controller is asked once more later on
+    protected scheduleSideRepeat(announcement:BlePeripheralAnnouncement):void {
+        const address = getAnnouncedAddress(announcement)
+        if (this.repeatedSideRequests.has(address))
+            return
+
+        const timer = setTimeout( ()=> { this.repeatSideRequest(announcement) }, TWIN_SIDE_REPEAT_DELAY)
+        this.repeatedSideRequests.set(address, timer)
+    }
+
+    protected repeatSideRequest(announcement:BlePeripheralAnnouncement):void {
+        // asking would close the connection of a controller which is in use, and a connected one reports its side itself
+        const id = announcement.peripheral?.id
+        if (!this.isConnected() || this.connectedPeripherals.some( p=> p.id===id))
+            return
+
+        // the controller must not be connected by anyone else while it is asked
+        const listed = this.services.findIndex( s=> this.isSameDevice(s.service,announcement))
+        if (listed!==-1) {
+            this.services.splice(listed,1)
+            const name = this.matching.indexOf(announcement.name)
+            if (name!==-1)
+                this.matching.splice(name,1)
+        }
+        this.emitted = this.emitted.filter( s=> !this.isSameDevice(s,announcement))
+        this.identifySide(announcement)
+    }
+
+    // the controllers whose repeat has not happened yet are asked again when they are announced again
+    protected cancelSideRepeats():void {
+        this.repeatedSideRequests.forEach( (timer,address) => {
+            clearTimeout(timer)
+            if (this.requestedSides.get(address)===undefined)
+                this.requestedSides.delete(address)
+        })
+        this.repeatedSideRequests.clear()
+    }
+
+    protected async requestSide(announcement:BlePeripheralAnnouncement):Promise<BleTwinSide|undefined> {
+        const {name} = announcement
+        const address = getAnnouncedAddress(announcement)
+        let sensor:any
+
+        try {
+            const Sensor = this.getAdapterFactory().getAdapterInfo('zwift-play').Sensor as any
+            sensor = new Sensor(this.createPeripheral(announcement), {logger:this.logger})
+
+            const side = await Promise.race([sensor.requestSide(), sleep(TWIN_SIDE_TIMEOUT).then( ()=>undefined)])
+            this.logEvent({message:'controller side requested', name, address, side:side??'unknown'})
+            return side
+        }
+        catch(err) {
+            this.logEvent({message:'controller side request failed', name, address, reason:err.message})
+        }
+        finally {
+            await sensor?.stopSensor().catch( ()=>{} )
+        }
     }
 
 
@@ -536,11 +727,12 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         await this.connectInternal(true)
     }
 
-    protected async startPeripheralScan(retry:boolean=false):Promise<void> {
+    protected async startPeripheralScan(retry:boolean=false, force:boolean=false):Promise<void> {
         // Guarded here rather than at the call sites: connect(), onConnected() (i.e. reconnect)
         // and the restart at the end of discover() all funnel through this method, so a single
         // check keeps the scan suspended across a disconnect/reconnect cycle.
-        if (this.backgroundPaused)
+        // force: temporary scan requested by waitForPeripheral(), which must run despite the pause
+        if (this.backgroundPaused && !force)
             return;
 
         if (!this.isConnected() || this.isDiscovering())  {
@@ -568,7 +760,8 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
 
         // scan should always run unless explicitly stopped
         if (this.discoverTask.getState().result !== 'stopped' ) {
-            this.startPeripheralScan(true)
+            // not awaited: this restarts the scan loop, awaiting it would chain the promises of all iterations
+            this.startPeripheralScan(true, force).catch( err=> this.logError(err,'discover') )
         }
 
     }
@@ -583,7 +776,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         // The native scan is stopped unconditionally: isDiscovering() reflects the discover task,
         // which can be out of sync with the binding, and skipping the stop in that case would
         // leave the native scan running for the rest of the process lifetime.
-        this.discoverTask?.stop()
+        this.discoverTask?.stop().catch( err=> this.logError(err,'stopPeripheralScan') )
 
         ble.off('discover',this.onDiscovered )
 
@@ -613,17 +806,25 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         return this.discoverTask?.isRunning()===true
     }
 
-    protected discoverPeripherals():Promise<void> {        
+    // FC82 is only announced to the binding, it must not become a service that is expected from devices
+    protected getServicesToAnnounce():string[] {
+        if (!useFeatureToggle().has('VirtualShiftingFC82'))
+            return this.expectedServices
+
+        return [...(this.expectedServices??[]), ZWIFT_FC82_UUID]
+    }
+
+    protected discoverPeripherals():Promise<void> {
 
         return new Promise( done =>{
             const ble = this.getBinding()
 
             // announce the supported services to bindings that need them upfront
             // (e.g. WebBluetooth on Linux); noble bindings don't implement this
-            ble.setSupportedServices?.(this.expectedServices)
+            const announcedServices = this.getServicesToAnnounce()
+            ble.setSupportedServices?.(announcedServices)
             if (ble.setSupportedServices) {
-                const expectedServices = this.expectedServices??[]
-                const expected = expectedServices.join('|')
+                const expected = (announcedServices??[]).join('|')
                 this.logEvent({message:'announce expected services',expected })
             }
 
@@ -696,7 +897,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
             return
         }
 
-        this.addService(announcement)
+        this.announce(announcement)
     }
 
     protected checkForBkoolEnhancement(announcement:BlePeripheralAnnouncement):boolean {
@@ -729,7 +930,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         this.updateWithServices(announcement)
         .then( ()=>{
             if (this.isSupportedPeripheral(announcement))
-                this.addService(announcement)
+                this.announce(announcement)
 
         })
 
@@ -868,22 +1069,33 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     }
 
     protected alreadyEmitted(service:BlePeripheralAnnouncement):boolean {
-        return this.emitted.find(s => s.name === service.name || s.peripheral.address===service.peripheral.address ) !== undefined
+        return this.emitted.some(s => this.isSameDevice(s,service) || s.peripheral.address===service.peripheral.address )
     }
 
 
     protected buildDeviceSettings(matching:string[]=[]) {
 
+        const used:BlePeripheralAnnouncement[] = []
+
         return matching.map( (name)=> {
-            const announcement = this.services.find(s=>s.service.name===name)
+            const candidates = this.services.filter(s=>s.service.name===name)
+            // different devices can share a name (see isSameDevice), each occurrence then stands for another one
+            const announcement = candidates.find( c=> !used.some( u=> this.isSameDevice(u,c.service))) ?? candidates[0]
+            used.push(announcement.service)
             return this.createDeviceSetting(announcement.service)
         })
+    }
+
+    // Names are not unique (e.g. the two pods of a Zwift Click v2, or two trainers of the same model), so the address
+    // counts too: devices must not hide each other. A device which changes its address is seen as a new one
+    protected isSameDevice(a:BlePeripheralAnnouncement, b:BlePeripheralAnnouncement):boolean {
+        return a.name===b.name && getAnnouncedAddress(a)===getAnnouncedAddress(b)
     }
 
 
     protected addCompleting(service:BlePeripheralAnnouncement):void { 
 
-        const existing = this.incompleteServices.find(s => s.name === service.name)
+        const existing = this.incompleteServices.find(s => this.isSameDevice(s,service))
         if (existing)  {
             const idx = this.incompleteServices.indexOf(existing)
             this.incompleteServices[idx]= service
@@ -895,7 +1107,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
 
     protected addUnsupported(service:BlePeripheralAnnouncement):void {
 
-        const existing = this.unsupported.find(s => s.name === service.name)
+        const existing = this.unsupported.find(s => this.isSameDevice(s,service))
         if (existing)  {
             const idx = this.unsupported.indexOf(existing)
             this.unsupported[idx]= service  
@@ -906,10 +1118,10 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     }
 
     protected isKnownUnsupported(service:BlePeripheralAnnouncement):boolean {
-        return this.unsupported.find(s => s.name === service.name) !== undefined
+        return this.unsupported.some(s => this.isSameDevice(s,service))
     }
     protected removeCompleting(service:BlePeripheralAnnouncement):void { 
-        const existingIdx = this.incompleteServices.findIndex(s => s.name === service.name)
+        const existingIdx = this.incompleteServices.findIndex(s => this.isSameDevice(s,service))
         if (existingIdx !== -1) { 
             this.incompleteServices.splice(existingIdx,1)            
         }
@@ -917,7 +1129,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
 
 
     protected isCompleting(service:BlePeripheralAnnouncement):boolean {
-        return this.incompleteServices.find(s => s.name === service.name) !== undefined
+        return this.incompleteServices.some(s => this.isSameDevice(s,service))
     }
 
 
@@ -966,7 +1178,9 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         const supported = found.filter( uuid => expected.includes(uuid) )??[]
 
         if (!supported.length) {
-            this.logEvent({message:'peripheral not supported', name:service.name, uuids:service.serviceUUIDs})
+            // logged once per name: devices which change their address would fill the log otherwise
+            if (!this.unsupported.some(s => s.name===service.name))
+                this.logEvent({message:'peripheral not supported', name:service.name, uuids:service.serviceUUIDs})
             this.addUnsupported(service)
         }
 
@@ -975,10 +1189,22 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
     }
 
     protected find(service:BlePeripheralAnnouncement) {
-        return  this.services.find( a=> a.service.name===service.name && a.service?.peripheral?.address  && a.ts>Date.now()-BLE_EXPIRATION_TIMEOUT )
+        return  this.services.find( a=> this.isSameDevice(a.service,service) && a.service?.peripheral?.address  && this.isAnnouncementValid(a) )
     }
     protected getAll() {
-        return this.services.filter( a=> a.ts>Date.now()-BLE_EXPIRATION_TIMEOUT )
+        return this.services.filter( a=> this.isAnnouncementValid(a) )
+    }
+
+    // An announcement is only refreshed by the scan. While the scan is paused, announcements of connected
+    // peripherals must not expire: the peripheral is in use, and a reconnect needs the announcement to
+    // re-create it.
+    protected isAnnouncementValid(a:{ts:number, service:BlePeripheralAnnouncement}):boolean {
+        if (a.ts>Date.now()-BLE_EXPIRATION_TIMEOUT)
+            return true
+        if (!this.backgroundPaused)
+            return false
+        const id = a.service?.peripheral?.id
+        return id!==undefined && this.connectedPeripherals.some( p=> p.id===id )
     }
 
     setDebug(enabled:boolean) {
@@ -1047,7 +1273,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
         this.logError(err as Error,'BLE connect')
     }
 
-    protected async onConnected() {
+    protected onConnected():void {
         if (this.isConnected() )
             return;
 
@@ -1060,7 +1286,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
             this.getBinding()?.on('error', this.onError.bind(this));
 
             this.logEvent({ message: 'BLE connected' });
-            this.startPeripheralScan()
+            this.startPeripheralScan().catch( err=> this.logError(err,'discover') )
         }
         catch(err) {
             console.log('# BLE onConnected error',err)
@@ -1100,8 +1326,8 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
             if ( this.isDisconnecting()) {
                 await this.disconnectTask.getPromise()        
             }
-            this.connectInternal()
-  
+            this.connectInternal().catch( err=> this.logError(err,'BLE state change') )
+
         }
     }
 
@@ -1167,6 +1393,7 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
             await this.discoverTask.stop()
         }
 
+        this.cancelSideRepeats()
         this.removeAllListeners()
         this.internalEvents.removeAllListeners()
 
@@ -1191,3 +1418,7 @@ export class BleInterfaceFactory extends InterfaceFactory{
         return this.iface
     }
 }
+
+// not every binding provides an address, the id identifies the device then
+const getAnnouncedAddress = (announcement:BlePeripheralAnnouncement):string =>
+    announcement.peripheral?.address || announcement.peripheral?.id

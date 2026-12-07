@@ -24,7 +24,8 @@ export class BleCSCAdapter extends BleAdapter<CSCData,BleCyclingSpeedCadenceDevi
         this.logger = new EventLogger('Ble-CSC')
 
         this.device = new BleCyclingSpeedCadenceDevice( this.getPeripheral() , {logger: this.logger})
-        this.capabilities = BleCSCAdapter.CAPABILITIES       
+        // copy: capabilities are added per device
+        this.capabilities = [...BleCSCAdapter.CAPABILITIES]
     }
 
     protected async checkCapabilities():Promise<void> {
@@ -34,20 +35,22 @@ export class BleCSCAdapter extends BleAdapter<CSCData,BleCyclingSpeedCadenceDevi
         if (!sensor)
             return
 
+        // must be decided before the first await: data of the device can already arrive while the features are
+        // read, and a missing capability would remove the heart rate selection of the user
+        this.addHeartRateCapability()
+
         const features = await sensor.getFeatures()
-        if (!features?.wheelRevolutionData)
-            this.capabilities = this.capabilities.filter(c => c !== IncyclistCapability.Speed)
-        if (!features?.crankRevolutionData)
-            this.capabilities = this.capabilities.filter(c => c !== IncyclistCapability.Cadence)
-
-        const after = this.capabilities.join(',')
-
-        if (before !== after) {
-            this.logEvent({message:'device capabilities updated', name:this.getSettings().name, interface:this.getSettings().interface,capabilities: this.capabilities})    
-            this.emit('device-info', this.getSettings(), {capabilities:this.capabilities})
+        if (features && (features.wheelRevolutionData !== undefined || features.crankRevolutionData !== undefined)) {
+            const supported = BleCSCAdapter.CAPABILITIES.filter(c =>
+                (c !== IncyclistCapability.Speed || features.wheelRevolutionData) &&
+                (c !== IncyclistCapability.Cadence || features.crankRevolutionData)
+            )
+            const heartrate = this.capabilities.filter(c => c === IncyclistCapability.HeartRate)
+            this.capabilities = [...supported, ...heartrate]
         }
 
-
+        if (before !== this.capabilities.join(','))
+            this.emitCapabilitiesChanged()
     }
 
 
@@ -70,9 +73,10 @@ export class BleCSCAdapter extends BleAdapter<CSCData,BleCyclingSpeedCadenceDevi
         return this.getName()        
     }
 
-    mapData(deviceData:CSCData): IncyclistAdapterData{
-        const {cadence, speed=0}  = deviceData
-        return {cadence,speed} // speed is already in km/h from sensor
+    mapData(deviceData:CSCData): IncyclistAdapterData & Partial<IncyclistBikeData>{
+        const {cadence, speed=0, heartrate}  = deviceData
+        // speed is already in km/h from sensor
+        return {cadence, pedalRpm:cadence, speed, ...(heartrate===undefined ? {} : {heartrate})}
     }
 
     transformData( bikeData:IncyclistBikeData): IncyclistAdapterData {
@@ -91,6 +95,9 @@ export class BleCSCAdapter extends BleAdapter<CSCData,BleCyclingSpeedCadenceDevi
         if (bikeData.time)
             data.deviceTime = bikeData.time
 
+        if (this.hasCapability(IncyclistCapability.HeartRate))
+            data.heartrate = bikeData.heartrate
+
         this.data = data
         return data;
     }
@@ -104,6 +111,7 @@ export class BleCSCAdapter extends BleAdapter<CSCData,BleCyclingSpeedCadenceDevi
         try { 
             const wc = this.getCyclingMode().getSetting('wc')  // setting is in mm
             this.getSensor().setWheelCircumference( wc / 1000)
+                .catch( err => this.logEvent({message:'error',fn:'setWheelCircumference', error:err.message}))
         }
         catch { /*ignore */}
     }

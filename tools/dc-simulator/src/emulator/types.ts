@@ -40,6 +40,18 @@ export interface IService  {
     setEmulator(emulator: IEmulator)
 }
 
+// a characteristic defined by the simulator configuration
+export interface StaticCharacteristicConfig {
+    uuid: string,
+    properties: BleProperty[],
+    value?: string          // hex encoded, only used for readable characteristics
+}
+
+export interface StaticServiceConfig {
+    uuid: string,
+    characteristics: StaticCharacteristicConfig[]
+}
+
 export interface IEmulator {
     setMode(mode: 'ERG' | 'SIM' | 'RES', value?: number): void
     rideOn()

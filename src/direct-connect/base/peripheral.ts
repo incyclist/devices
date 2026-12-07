@@ -6,8 +6,11 @@ import { CharacteristicNotificationMessage, DiscoverCharacteristicsMessage, Disc
 import { EventEmitter } from "node:events";
 import { DC_MESSAGE_CHARACTERISTIC_NOTIFICATION, DC_RC_REQUEST_COMPLETED_SUCCESSFULLY } from "../consts.js";
 import {  beautifyUUID, parseUUID } from "../../ble/utils.js";
+import { OBC_BUTTON_STATE, OBC_SERVICE } from "../../ble/openbikecontrol/consts.js";
 
 let IDS = 0;
+const DC_CONNECT_TIMEOUT = 2000   // max time to establish the TCP connection
+const DC_RESPONSE_TIMEOUT = 5000  // max time to wait for the reply to a request
 
 export class DirectConnectPeripheral implements IBlePeripheral {
 
@@ -23,6 +26,7 @@ export class DirectConnectPeripheral implements IBlePeripheral {
 
 
     protected socket:Socket
+    protected socketConnected = false
     protected connectTask: InteruptableTask<TaskState,boolean>
     protected msgSeqNo = 0;
     protected onDataHandler = this.onData.bind(this)
@@ -34,6 +38,7 @@ export class DirectConnectPeripheral implements IBlePeripheral {
     protected subscribed: Array<string> = [] 
     protected onDisconnectHandler: ()=>void;
     protected discoveredServiceUUIds: Array<string>
+    protected knownCharacteristics = new Set<string>()
     public id:number
 
     constructor( protected announcement:MulticastDnsAnnouncement) { 
@@ -42,7 +47,7 @@ export class DirectConnectPeripheral implements IBlePeripheral {
 
     getInfo(): BleDeviceIdentifier {
         return {
-            id: this.announcement?.address?.replace(/:/g,''),
+            id: this.announcement?.address?.replaceAll(':',''),
             address: this.announcement?.address,
             name: this.announcement?.name
         }
@@ -57,9 +62,13 @@ export class DirectConnectPeripheral implements IBlePeripheral {
         return this.announcement?.serviceUUIDs.map(s=>beautifyUUID(s))
     }
 
-    getDiscoveredServices():string[] { 
+    getDiscoveredServices():string[] {
         return this.discoveredServiceUUIds
 
+    }
+
+    getKnownCharacteristics():string[] {
+        return Array.from(this.knownCharacteristics)
     }
 
     async connect(): Promise<boolean> {
@@ -67,29 +76,41 @@ export class DirectConnectPeripheral implements IBlePeripheral {
         if (this.isConnected())
             return true;
 
-        if (this.isConnecting())
-            await this.connectTask.getPromise()
-
-         
-        const keys = Object.keys(DirectConnectPeripheral.instances)
-        const instances = []
-        for (const key of keys)
-            instances.push(DirectConnectPeripheral.instances[key])
+        if (this.isConnecting()) {
+            try { await this.connectTask.getPromise() } catch { /* handled below */ }
+            if (this.isConnected())
+                return true;
+        }
 
         this.connectTask = new InteruptableTask(this.startConnection(),{
-            timeout:1000,
+            timeout:DC_CONNECT_TIMEOUT,
         })
-        return await this.connectTask.run()
+
+        let connected = false
+        try {
+            connected = await this.connectTask.run()
+        }
+        catch {
+            connected = false
+        }
+
+        if (!connected || !this.isConnected()) {
+            // don't leave a half-open socket behind - it would make isConnected() lie
+            this.discardSocket()
+            return false
+        }
+        return true
     }
 
     async disconnect(connectionLost:boolean=false): Promise<boolean> {
 
         try {
 
-            await this.connectTask.stop()
+            await this.connectTask?.stop()
             await this.stopConnection(connectionLost)
 
             delete this.socket
+            this.socketConnected = false
 
         }
         catch(err) {
@@ -97,8 +118,26 @@ export class DirectConnectPeripheral implements IBlePeripheral {
         }
         return true
     }
+
+    /**
+     * Whether a connection was actually established (a 'connect' event was received),
+     * not just whether a socket object exists
+     */
     isConnected(): boolean {
-        return this.socket!==undefined
+        return this.socket!==undefined && this.socketConnected
+    }
+
+    protected discardSocket() {
+        const socket = this.socket
+        delete this.socket
+        this.socketConnected = false
+        if (!socket) return
+        try {
+            socket.removeAllListeners()
+            socket.on('error',()=>{}) // ignore errors while closing
+            socket.destroy()
+        }
+        catch { /* ignore */ }
     }
     isConnecting(): boolean {
         return this.connectTask?.isRunning()
@@ -160,6 +199,7 @@ export class DirectConnectPeripheral implements IBlePeripheral {
             const characteristics = res.body.characteristicDefinitions.map(cd => `${beautifyUUID(cd.characteristicUUID)}:${cd.properties.join('/')}`)
 
             this.logEvent({message:'DiscoverCharacteritics response',path:this.getPath(), rc,service,characteristics , raw:response.toString('hex') })
+            res.body.characteristicDefinitions.forEach(cd => this.knownCharacteristics.add(beautifyUUID(cd.characteristicUUID)))
 
             return res.body.characteristicDefinitions.map(c => ({uuid:c.characteristicUUID, properties:c.properties}))
         }
@@ -461,7 +501,8 @@ export class DirectConnectPeripheral implements IBlePeripheral {
                     this.stopConnection().then( ()=>resolve(false) )                    
                     //reject(err)
                 })
-                this.socket.once('connect',()=>{ 
+                this.socket.once('connect',()=>{
+                    this.socketConnected = true
 
                     this.socket.on('data', this.onDataHandler)
                     this.socket.on('error',this.onPortErrorHandler )
@@ -515,9 +556,7 @@ export class DirectConnectPeripheral implements IBlePeripheral {
 
         this.eventEmitter.removeAllListeners()
         if (!this.isConnected()) {
-            this.socket.removeAllListeners()
-            this.socket.destroy()
-            delete this.socket
+            this.discardSocket()
             return true;
         }
 
@@ -556,15 +595,32 @@ export class DirectConnectPeripheral implements IBlePeripheral {
         return this.msgSeqNo
     }
     protected async send(seqNo:number, data:Buffer):Promise<Buffer> {    
-        await this.connect()
-        this.socket.write(data)
+        const connected = await this.connect()
+        if (!connected || !this.isConnected())
+            throw new Error('not connected')
 
-        return new Promise( done  => {
-            this.eventEmitter.once(`response-${seqNo}`, (response:Buffer) => {
+        const event = `response-${seqNo}`
+        return new Promise( (done,reject)  => {
+            const timer = setTimeout( ()=>{
+                this.eventEmitter.off(event, onResponse)
+                reject(new Error('response timeout'))
+            }, DC_RESPONSE_TIMEOUT)
+
+            const onResponse = (response:Buffer) => {
+                clearTimeout(timer)
                 done(response)
-            })                
-            
-        })        
+            }
+            this.eventEmitter.once(event, onResponse)
+
+            try {
+                this.socket.write(data)
+            }
+            catch(err) {
+                clearTimeout(timer)
+                this.eventEmitter.off(event, onResponse)
+                reject(err)
+            }
+        })
     }
 
     protected getNextMessage(data:Buffer):Buffer {
@@ -657,5 +713,158 @@ export class DirectConnectPeripheral implements IBlePeripheral {
     }
     
     
+
+}
+
+const OBC_MSG_BUTTON_STATE = 0x01
+const OBC_MSG_DEVICE_STATUS = 0x02
+const OBC_DEVICE_STATUS_LENGTH = 3
+
+/**
+ * OpenBikeControl device, discovered via mDNS (_openbikecontrol._tcp)
+ * 
+ * Other than Direct Connect, the TCP connection carries the plain OpenBikeControl messages, which use
+ * the same format as the BLE characteristics. Button state messages are therefore provided as notifications 
+ * of the Button State characteristic and writes (e.g. App Information) are sent as they are. 
+ * This allows to use the same sensor for BLE and WiFi
+ */
+export class OpenBikeControlPeripheral extends DirectConnectPeripheral {
+
+    static readonly instances: Record<string, OpenBikeControlPeripheral> ={}
+
+    static create(announcement:MulticastDnsAnnouncement) {
+        const {address,port}  = announcement
+        const key = `${address}:${port}`
+        if (!this.instances[key])
+            this.instances[key] = new OpenBikeControlPeripheral(announcement)
+        return this.instances[key]
+    }
+
+    async discoverServices(): Promise<string[]> {
+        this.discoveredServiceUUIds = [beautifyUUID(OBC_SERVICE)]
+        return [OBC_SERVICE]
+    }
+
+    async discoverCharacteristics(_serviceUUID: string): Promise<BleCharacteristic[]> {
+        return [{uuid:OBC_BUTTON_STATE, properties:['read','notify']}]
+    }
+
+    async subscribe(characteristicUUID: string, callback?: (characteristicUuid: string, data: Buffer) => void): Promise<boolean> {
+        // the device sends button state messages without request
+        const uuid = parseUUID(characteristicUUID)
+        // already subscribed? A second callback would report every button press twice
+        if (this.subscribed.includes(uuid))
+            return true
+
+        this.subscribed.push(uuid)
+        if (callback) {
+            this.eventEmitter.on(uuid, (data)=>{
+                callback(characteristicUUID,data)
+            })
+        }
+        return true
+    }
+
+    async unsubscribe(characteristicUUID: string): Promise<boolean> {
+        const uuid = parseUUID(characteristicUUID)
+        if (this.subscribed.includes(uuid))
+            this.subscribed.splice(this.subscribed.indexOf(uuid),1)
+        this.eventEmitter.removeAllListeners(uuid)
+        return true
+    }
+
+    async read(_characteristicUUID: string): Promise<Buffer> {
+        return Buffer.from([])
+    }
+
+    async write(characteristicUUID: string, data: Buffer, _options?: BleWriteProps): Promise<Buffer> {
+        await this.connect()
+
+        this.logEvent({message:'write', path:this.getPath(), characteristic:beautifyUUID(characteristicUUID), raw:data.toString('hex') })
+        this.socket.write(data)
+        return Buffer.from([])
+    }
+
+    protected pending?:Buffer
+
+    async disconnect(connectionLost?:boolean): Promise<boolean> {
+        delete this.pending
+        return super.disconnect(connectionLost)
+    }
+
+    protected async onData(data:Buffer) {
+        const buffer = this.pending ? Buffer.concat([this.pending,data]) : data
+        delete this.pending
+
+        try {
+            let offset = 0
+            while (offset<buffer.length) {
+                const msgType = buffer[offset]
+
+                if (msgType===OBC_MSG_DEVICE_STATUS) {
+                    if (offset+OBC_DEVICE_STATUS_LENGTH>buffer.length) {
+                        // incomplete, the rest will arrive with the next read
+                        this.pending = Buffer.from(buffer.subarray(offset))
+                        return
+                    }
+                    const status = buffer.subarray(offset, offset+OBC_DEVICE_STATUS_LENGTH)
+                    this.logEvent({message:'device status', path:this.getPath(), battery:status[1], connected:status[2]===1, raw:status.toString('hex') })
+                    offset += OBC_DEVICE_STATUS_LENGTH
+                }
+                else if (msgType===OBC_MSG_BUTTON_STATE) {
+                    const end = this.getButtonStateEnd(buffer, offset)
+                    if (end<0) {
+                        // incomplete (odd number of bytes), the rest will arrive with the next read
+                        this.pending = Buffer.from(buffer.subarray(offset))
+                        return
+                    }
+                    const message = Buffer.from(buffer.subarray(offset,end))
+                    this.logEvent({message:'button state', path:this.getPath(), raw:message.toString('hex') })
+                    this.eventEmitter.emit(parseUUID(OBC_BUTTON_STATE), message)
+                    offset = end
+                }
+                else {
+                    this.logEvent({message:'unknown message', path:this.getPath(), raw:buffer.subarray(offset).toString('hex') })
+                    return
+                }
+            }
+        }
+        catch(err) {
+            this.logEvent({message:'error', fn:'onData', error:err.message, stack:err.stack, path:this.getPath(), raw:buffer?.toString('hex')})
+        }
+    }
+
+    /**
+     * Returns the end of the button state message that starts at `offset`, or -1 if it is incomplete
+     * 
+     * Button state messages don't contain a length, and the message types 0x01/0x02 are also button IDs
+     * (Shift Up/Down), so a message boundary can't be read from the stream directly. The next message starts
+     * where the next pair would
+     * - repeat a button of the current message (a message lists every button only once), e.g. press and release, or
+     * - start with 0x01/0x02 followed by a byte that is not a valid Shift Up/Down state (these buttons are digital)
+     */
+    protected getButtonStateEnd(buffer:Buffer, offset:number):number {
+        const buttons = new Set<number>()
+        let pos = offset+1
+        while (pos<buffer.length) {
+            const id = buffer[pos]
+            if (buttons.has(id))
+                return pos
+            if (pos+1>=buffer.length)
+                return buttons.size>0 && this.isMessageType(id) ? pos : -1
+
+            const next = buffer[pos+1]
+            if (buttons.size>0 && this.isMessageType(id) && next>0x01)
+                return pos
+
+            buttons.add(id)
+            pos += 2
+        }
+        return buttons.size>0 ? pos : -1
+    }
+
+    protected isMessageType(byte:number):boolean {
+        return byte===OBC_MSG_BUTTON_STATE || byte===OBC_MSG_DEVICE_STATUS
+    }
 
 }

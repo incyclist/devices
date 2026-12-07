@@ -13,9 +13,12 @@ import {beautifyUUID, CharacteristicNotificationMessage, DC_MESSAGE_CHARACTERIST
        WriteCharacteristicMessage} from 'incyclist-devices'
 
 
+const DC_HEADER_LENGTH = 6
+
 export class DirectConnectComms {
 
-    protected onDataHandler 
+    protected pendingData:Buffer = Buffer.alloc(0)
+    protected onDataHandler
     protected socket:Socket
     protected services:Service[]
     protected lastMessageId = 0
@@ -54,13 +57,32 @@ export class DirectConnectComms {
         socket.write(respBuffer)
     }
 
+    // a TCP packet can contain several messages, or just a part of one
     onData (data) {
 
-        const socket = this.socket
+        let pending = Buffer.concat([this.pendingData, Buffer.from(data)])
+        let length = this.getMessageLength(pending)
 
-        const buffer = Buffer.from(data )
-        console.log( socket.remoteAddress+ ": IN> ",buffer.toString('hex'))
-        
+        while (length!==undefined && pending.length>=length) {
+            this.onMessage(pending.subarray(0,length))
+            pending = pending.subarray(length)
+            length = this.getMessageLength(pending)
+        }
+
+        this.pendingData = pending
+    }
+
+    protected getMessageLength(buffer:Buffer):number|undefined {
+        if (buffer.length<DC_HEADER_LENGTH)
+            return undefined
+        return DC_HEADER_LENGTH + buffer.readUInt16BE(4)
+    }
+
+    protected onMessage(buffer:Buffer) {
+
+        const socket = this.socket
+        console.log( socket?.remoteAddress+ ": IN> ",buffer.toString('hex'))
+
         try {
             const message = DCMessageFactory.createMessage(buffer)
 

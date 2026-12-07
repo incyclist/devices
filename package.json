@@ -1,6 +1,6 @@
 {
     "name": "incyclist-devices",
-    "version": "3.0.42",
+    "version": "3.0.62",
     "scripts": {
         "lint": "eslint . --ext .ts",
         "build": "npm run build:esm && npm run build:cjs",
@@ -8,7 +8,7 @@
         "build:cjs": "tsc -p tsconfig.cjs.json",
         "test": "vitest run",
         "test:unit": "vitest run --coverage",
-        "test:ci": "vitest run--coverage",
+        "test:ci": "vitest run --coverage",
         "dev": "tsc -p tsconfig.esm.json --watch",
         "postversion": "git push && git push --tags",
         "protogen": "protoc --ts_out src/proto --proto_path protos protos/*.proto "
@@ -20,7 +20,7 @@
         "@serialport/parser-delimiter": "^13.0.0",
         "@serialport/parser-readline": "^13.0.0",
         "@serialport/stream": "^13.0.0",
-        "incyclist-ant-plus": "^0.3.7",
+        "incyclist-ant-plus": "^0.3.10",
         "win32filetime": "^1.0.2"
     },
     "peerDependencies": {

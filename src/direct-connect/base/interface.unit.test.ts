@@ -1,6 +1,7 @@
 import { resolveNextTick } from "../../utils/utils"
 import { DirectConnectBinding, MulticastDnsAnnouncement, MulticastDnsBinding } from "../bindings"
 import DirectConnectInterface from "./interface"
+import { OpenBikeControlPeripheral } from "./peripheral"
 import net from 'net'
 const mdns:MulticastDnsBinding = {
     
@@ -148,7 +149,182 @@ describe('DirectConnectInterface', () => {
     })
     describe('stopScan', () => {})
 
-    describe('waitForPeripheral', () => {})
+    describe('waitForPeripheral (probe before use)', () => {
+        let dc: any
+        const settings:any = { interface:'wifi', name:'Volt', address:'10.0.0.5', protocol:'fm' }
+        const known = (): MulticastDnsAnnouncement =>
+            ({ name:'Volt', address:'10.0.0.5', port:36866, serviceUUIDs:['1826'] } as MulticastDnsAnnouncement)
+
+        beforeEach(() => {
+            jest.useFakeTimers()
+            DirectConnectInterface.prototype.autoConnect = jest.fn()
+            iface = new DirectConnectInterface({ binding: mock })
+            iface.on('log', ()=>{})
+            dc = iface as any
+            dc.logEvent = jest.fn()
+        })
+
+        afterEach(() => {
+            dc.cancelWaits()
+            iface?.removeAllListeners()
+            jest.useRealTimers()
+        })
+
+        test('known-device placeholder is neither announced nor emitted on scan', () => {
+            const onDevice = jest.fn()
+            iface.on('device', onDevice)
+
+            iface.addKnownDevice(settings)
+            dc.emitCachedDevices()
+
+            expect(onDevice).not.toHaveBeenCalled()
+            expect(dc.getAll()).toHaveLength(1) // still cached for waitForPeripheral
+        })
+
+        test('resolves with the peripheral when the probe succeeds', async () => {
+            iface.addKnownDevice(settings)
+            dc.probePort = jest.fn().mockResolvedValue('open')
+
+            const peripheral = await iface.waitForPeripheral(settings)
+
+            expect(peripheral).toBeDefined()
+            expect(dc.probePort).toHaveBeenCalledWith('10.0.0.5', 36866)
+        })
+
+        test('keeps waiting while the port is closed, then resolves once it opens', async () => {
+            iface.addKnownDevice(settings)
+            dc.probePort = jest.fn().mockResolvedValueOnce('closed').mockResolvedValue('open')
+
+            let resolved = false
+            const p = iface.waitForPeripheral(settings).then(r=>{ resolved = true; return r })
+
+            await jest.advanceTimersByTimeAsync(100)
+            expect(resolved).toBe(false)
+
+            await jest.advanceTimersByTimeAsync(5000)
+            await p
+            expect(resolved).toBe(true)
+            expect(dc.probePort).toHaveBeenCalledTimes(2)
+        })
+
+        test('resolves on a real mDNS announcement while the probe keeps failing', async () => {
+            iface.addKnownDevice(settings)
+            dc.probePort = jest.fn().mockResolvedValue('closed')
+
+            const p = iface.waitForPeripheral(settings)
+            await jest.advanceTimersByTimeAsync(100)
+
+            dc.addService(known(), 'unfiltered') // placeholder is upgraded -> 'device' event
+            const peripheral = await p
+            expect(peripheral).toBeDefined()
+        })
+
+        test('falls back to the cached entry if the platform has no socket binding', async () => {
+            iface.addKnownDevice(settings)
+            dc.binding = { mdns }
+
+            const peripheral = await iface.waitForPeripheral(settings)
+            expect(peripheral).toBeDefined()
+        })
+
+        test('concurrent calls for the same device share one wait', async () => {
+            iface.addKnownDevice(settings)
+            dc.probePort = jest.fn().mockResolvedValue('open')
+
+            const p1 = iface.waitForPeripheral(settings)
+            const p2 = iface.waitForPeripheral(settings)
+
+            expect(p2).toBe(p1)
+            await p1
+            expect(dc.probePort).toHaveBeenCalledTimes(1)
+        })
+
+        test('stops re-probing and drops its listener after cancel (pause background activity)', async () => {
+            iface.addKnownDevice(settings)
+            dc.probePort = jest.fn().mockResolvedValue('closed')
+
+            const p = iface.waitForPeripheral(settings)
+            p.catch(()=>{}) // settling (rejecting) it is covered by its own test below
+            await jest.advanceTimersByTimeAsync(100)
+            const calls = dc.probePort.mock.calls.length
+
+            dc.cancelWaits()
+            await jest.advanceTimersByTimeAsync(20000)
+
+            expect(dc.probePort.mock.calls.length).toBe(calls)
+            expect(iface.listenerCount('device')).toBe(0)
+        })
+
+        // a caller (e.g. BleAdapter.stop()) awaits this promise to know a cancelled/abandoned wait
+        // has genuinely finished - it must always settle, never hang forever
+        test('settles (rejects) once cancelled, instead of leaving the caller waiting forever', async () => {
+            iface.addKnownDevice(settings)
+            dc.probePort = jest.fn().mockResolvedValue('closed')
+
+            const p = iface.waitForPeripheral(settings)
+            const outcome = p.then(()=>'resolved').catch(()=>'rejected')
+
+            await jest.advanceTimersByTimeAsync(100)
+            dc.cancelWaits()
+
+            await expect(outcome).resolves.toBe('rejected')
+        })
+
+        test('settles (rejects) once its lifetime is abandoned, instead of leaving the caller waiting forever', async () => {
+            iface.addKnownDevice(settings)
+            dc.probePort = jest.fn().mockResolvedValue('closed')
+
+            const p = iface.waitForPeripheral(settings)
+            const outcome = p.then(()=>'resolved').catch(()=>'rejected')
+
+            await jest.advanceTimersByTimeAsync(5*60*1000 + 1000)
+
+            await expect(outcome).resolves.toBe('rejected')
+        })
+    })
+
+    describe('probePort', () => {
+        let dc: any
+        beforeEach(() => {
+            DirectConnectInterface.prototype.autoConnect = jest.fn()
+        })
+
+        const ifaceWithSocket = (socket:any) => {
+            iface = new DirectConnectInterface({ binding: { mdns, net:{ createSocket: ()=>socket } } })
+            dc = iface as any
+            dc.logEvent = jest.fn()
+        }
+        const fakeSocket = (onConnect:(s:any)=>void) => {
+            const { EventEmitter } = require('events')
+            const s:any = new EventEmitter()
+            s.destroy = jest.fn()
+            s.write = jest.fn()
+            s.connect = jest.fn(()=>{ setTimeout(()=>onConnect(s),0) })
+            return s
+        }
+
+        test('open', async () => {
+            ifaceWithSocket(fakeSocket(s=>s.emit('connect')))
+            expect(await dc.probePort('10.0.0.5', 36866)).toBe('open')
+        })
+
+        test('closed on connection error', async () => {
+            ifaceWithSocket(fakeSocket(s=>s.emit('error', Object.assign(new Error('refused'),{code:'ECONNREFUSED'}))))
+            expect(await dc.probePort('10.0.0.5', 36866)).toBe('closed')
+        })
+
+        test('timeout if nothing happens', async () => {
+            ifaceWithSocket(fakeSocket(()=>{}))
+            expect(await dc.probePort('10.0.0.5', 36866, 20)).toBe('timeout')
+        })
+
+        test('socket is destroyed after the probe', async () => {
+            const s = fakeSocket(s=>s.emit('connect'))
+            ifaceWithSocket(s)
+            await dc.probePort('10.0.0.5', 36866)
+            expect(s.destroy).toHaveBeenCalled()
+        })
+    })
 
     describe('addService / discovery cache identity heuristic (FIXES_BACKLOG #14)', () => {
 
@@ -285,4 +461,74 @@ describe('DirectConnectInterface', () => {
         })
     })
 
+    describe('OpenBikeControl', () => {
+
+        let dc: any
+
+        const OBC = (extra: Partial<MulticastDnsAnnouncement> = {}): MulticastDnsAnnouncement =>
+            ({ name: 'BikeControl', address: '10.0.0.7', port: 4711, protocol: 'tcp', ...extra } as MulticastDnsAnnouncement)
+
+        beforeEach(() => {
+            DirectConnectInterface.prototype.autoConnect = jest.fn()
+            iface = new DirectConnectInterface({ binding: mock })
+            iface.on('device',deviceSpy)
+            dc = iface as any
+        })
+
+        afterEach(() => {
+            jest.resetAllMocks()
+            iface?.removeAllListeners()
+        })
+
+        test('browses for _openbikecontrol._tcp and announces the device', async () => {
+            const callbacks: Record<string, (s: MulticastDnsAnnouncement) => void> = {}
+            mdns.find = jest.fn((filter, cb) => { callbacks[filter?.type ?? 'unfiltered'] = cb })
+
+            await iface.connect()
+            expect(mdns.find).toHaveBeenCalledWith({type:'openbikecontrol'},expect.anything())
+
+            callbacks['openbikecontrol'](OBC())
+
+            expect(deviceSpy).toHaveBeenCalledWith(O({ interface: 'wifi', name: 'BikeControl', protocol: 'openbikecontrol', address: '10.0.0.7' }), expect.anything())
+            expect(dc.createPeripheralFromSettings({ interface: 'wifi', name: 'BikeControl', address: '10.0.0.7' })).toBeInstanceOf(OpenBikeControlPeripheral)
+        })
+
+        test('browses for smart trainers before OpenBikeControl devices', async () => {
+            mdns.find = jest.fn()
+
+            await iface.connect()
+            const types = mdns.find.mock.calls.map(([filter]) => filter?.type).filter(Boolean)
+            expect(types.indexOf('wahoo-fitness-tnp')).toBeGreaterThanOrEqual(0)
+            expect(types.indexOf('wahoo-fitness-tnp')).toBeLessThan(types.indexOf('openbikecontrol'))
+        })
+
+        test('ignores announcements of other types', async () => {
+            const callbacks: Record<string, (s: MulticastDnsAnnouncement) => void> = {}
+            mdns.find = jest.fn((filter, cb) => { callbacks[filter?.type ?? 'unfiltered'] = cb })
+
+            await iface.connect()
+            callbacks['openbikecontrol'](OBC({ type: 'wahoo-fitness-tnp' }))
+            // bindings that set the requested type on all announcements
+            callbacks['openbikecontrol'](OBC({ name: 'KICKR', type: 'openbikecontrol', serviceUUIDs: ['1826'] }))
+
+            expect(deviceSpy).not.toHaveBeenCalled()
+        })
+
+        test('device that was first seen by the unfiltered browser is announced once its type is known', () => {
+            dc.addService(OBC(), 'unfiltered')
+            expect(deviceSpy).not.toHaveBeenCalled()
+
+            dc.addService(OBC({ type: 'openbikecontrol' }), 'openbikecontrol')
+            expect(deviceSpy).toHaveBeenCalledTimes(1)
+
+            // a later unfiltered announcement does not replace the OpenBikeControl announcement
+            dc.addService(OBC(), 'unfiltered')
+            expect(dc.createPeripheralFromSettings({ interface: 'wifi', name: 'BikeControl', address: '10.0.0.7' })).toBeInstanceOf(OpenBikeControlPeripheral)
+        })
+
+        test('known devices are not added, as the port is only known from the announcement', () => {
+            iface.addKnownDevice({ interface: 'wifi', name: 'BikeControl', protocol: 'openbikecontrol', address: '10.0.0.7' })
+            expect(dc.getAll()).toHaveLength(0)
+        })
+    })
 })

@@ -2,7 +2,9 @@ import { EventLogger } from "gd-eventlog";
 import { LegacyProfile } from "../../../antv2/types.js";
 import { ClickKeyPadStatus, DeviceDataEnvelope, DeviceInformationContent, DeviceSettings, DeviceSettingsSubContent, HubCommand, HubRequest, HubRidingData, Idle, PhysicalParam, PlayButtonStatus, RideKeyPadStatus, SimulationParam, TrainerResponse } from "../../../proto/zwift_hub.js";
 import { TBleSensor } from "../../base/sensor.js";
-import { BleProtocol, IBlePeripheral  } from "../../types.js";
+import { sleep } from "../../../utils/utils.js";
+import { BleProtocol, BleTwinSide, IBlePeripheral  } from "../../types.js";
+import { getSideFromDeviceInfo, getTypeFromDeviceInfo, isZwiftTwinModel } from "./twin.js";
 import { beautifyUUID, fullUUID  } from "../../utils.js";
 import { EventEmitter } from "node:events";
 import { BindingsFactory } from "../../../bindings/index.js";
@@ -21,13 +23,42 @@ type BleZwiftPlaySensorProps =
 }    
 
 
-type DeviceType = 'left' | 'right' | 'click' | 'hub' | 'ride-left' | 'ride-right'
+type DeviceType = 'left' | 'right' | 'click' | 'hub' | 'ride-left' | 'ride-right' | 'click-v2-left' | 'click-v2-right'
+
+// device type byte in the Zwift manufacturer data (company id 0x094A)
+const ZWIFT_DEVICE_TYPES: Record<number, DeviceType> = {
+    0x02: 'right',
+    0x03: 'left',
+    0x07: 'ride-right',
+    0x08: 'ride-left',
+    0x09: 'click',
+    0x0A: 'click-v2-right',
+    0x0B: 'click-v2-left',
+}
 
 type PendingMeasurement = {
     type: number
     buffer: Buffer
     timer: ReturnType<typeof setTimeout>
 }
+
+// button presses and heartbeat
+const MEASUREMENT_CHARACTERISTIC = '00000002-19ca-4651-86e5-fa29dcdd09d1'
+// replies to commands
+const RESPONSE_CHARACTERISTIC = '00000004-19ca-4651-86e5-fa29dcdd09d1'
+
+// the trainer is considered not to apply the hub commands once this many different values were sent and this many
+// reports came back, all of them 0
+const HUB_FROZEN_MIN_VALUES = 3
+const HUB_FROZEN_MIN_REPORTS = 3
+
+type HubCheckedField = 'inclineX100' | 'gearRatiox10000'
+const HUB_CHECKED_FIELDS:HubCheckedField[] = ['inclineX100','gearRatiox10000']
+type HubCheck = { sent:Set<number>, reports:number, nonZeroReported:boolean }
+const newHubChecks = ():Record<HubCheckedField,HubCheck> => ({
+    inclineX100: { sent:new Set(), reports:0, nonZeroReported:false },
+    gearRatiox10000: { sent:new Set(), reports:0, nonZeroReported:false }
+})
 
 export class BleZwiftPlaySensor extends TBleSensor {
     static readonly profile:LegacyProfile  = 'Controller'
@@ -45,6 +76,8 @@ export class BleZwiftPlaySensor extends TBleSensor {
     protected upState:  ButtonState
     protected downState: ButtonState
     protected rideKeyPadStates: Map<number, ButtonState>
+    protected isClickV2FallbackLogged: boolean
+    protected isControllerInfoRequested: boolean
     protected deviceType: DeviceType
     protected publicKey: Buffer
     protected privateKey: Buffer
@@ -59,40 +92,124 @@ export class BleZwiftPlaySensor extends TBleSensor {
     protected subscribePromise: Promise<boolean>
     protected prevHubSettings: DeviceSettingsSubContent|undefined
     protected prevcWax10000: number
+    protected prevRidingDataKey: string|undefined
+    protected tsLastRidingDataLog: number|undefined
+    protected hubNotApplied = false
+    protected hubChecks = newHubChecks()
 
     protected pendingMeasurement: PendingMeasurement|undefined
     protected measurementReassemblyErrorLogged: boolean = false
 
+    static readonly RECONNECT_PAIR_ATTEMPTS = 3
+    static readonly RECONNECT_PAIR_RETRY_DELAY = 1000 // ms
+
+    // the sensor that owns the shared peripheral (e.g. the FTMS sensor of a Zwift Hub trainer)
+    protected owner: TBleSensor|undefined
+    protected ownerReconnectCount: number = 0
+    protected reconnectAndPairPromise: Promise<boolean>|undefined
+
     constructor (peripheral:IBlePeripheral|TBleSensor , props?:BleZwiftPlaySensorProps) {
-        
+
         if ( props?.isTrainer && peripheral) {
             const sensor = peripheral as TBleSensor
-            super(sensor.getPeripheral(),props) 
+            super(sensor.getPeripheral(),props)
             this.isFM = true
+            this.owner = sensor
         }
 
-        else if ( peripheral && 
-            'startSensor' in peripheral && typeof peripheral.startSensor === 'function'  && 
+        else if ( peripheral &&
+            'startSensor' in peripheral && typeof peripheral.startSensor === 'function'  &&
             'getPeripheral' in peripheral && typeof peripheral.getPeripheral === 'function'
         ) {
-            super(peripheral.getPeripheral(),props) 
+            super(peripheral.getPeripheral(),props)
             // peripheral is IBleSensor
             this.isFM = true
+            this.owner = peripheral as TBleSensor
         }
         else {
             super(peripheral as IBlePeripheral,props)
             this.isFM = false
-        }        
+        }
 
+        this.ownerReconnectCount = this.owner?.getReconnectCount?.() ?? 0
         this.emitter = new EventEmitter()
         this.setInitialState()
     }
 
-    async reconnectSensor() {     
-        this.setInitialState()
-        let reconnected = await super.reconnectSensor()
-        this.pair()
+    async reconnectSensor():Promise<boolean> {
+        // shield from parallel calls (e.g. disconnect handler and adapter restart)
+        this.reconnectAndPairPromise = this.reconnectAndPairPromise ?? this.reconnectAndPair()
+        const promise = this.reconnectAndPairPromise
+        const reconnected = await promise
+        if (this.reconnectAndPairPromise===promise)
+            delete this.reconnectAndPairPromise
         return reconnected
+    }
+
+    isReconnectBusy(): boolean {
+        return super.isReconnectBusy() || this.reconnectAndPairPromise!==undefined || this.isOwnerReconnecting()
+    }
+
+    protected isOwnerReconnecting():boolean {
+        return this.owner?.isReconnectBusy?.() ?? false
+    }
+
+    protected async reconnectAndPair():Promise<boolean> {
+        this.setInitialState()
+        const reconnected = await super.reconnectSensor()
+        if (!reconnected)
+            return false
+
+        const paired = await this.pairWithRetry(1)
+        if (paired===undefined) {
+            const {name,address} = this.peripheral?.getInfo()??{}
+            this.logEvent({message:'reconnect sensor pairing failed', name,address, attempts:BleZwiftPlaySensor.RECONNECT_PAIR_ATTEMPTS})
+            return false
+        }
+        return paired
+    }
+
+    // returns true if paired, false if a stop was requested, undefined if all attempts failed
+    protected async pairWithRetry(attempt:number):Promise<boolean|undefined> {
+        if (this.stopRequested)
+            return false
+
+        if (await this.pair())
+            return true
+
+        if (attempt>=BleZwiftPlaySensor.RECONNECT_PAIR_ATTEMPTS)
+            return undefined
+
+        await sleep(BleZwiftPlaySensor.RECONNECT_PAIR_RETRY_DELAY)
+        return this.pairWithRetry(attempt+1)
+    }
+
+    /**
+     * Checks if writes to the hub service can be sent right now.
+     *
+     * If the sensor shares its peripheral with a trainer sensor, any reconnect of that sensor
+     * invalidates the hub state (subscription and pairing). While that reconnect is in flight,
+     * hub commands are skipped - they would fail anyway and a hub (re-)init would trigger a
+     * second, concurrent GATT discovery. The next command after the reconnect re-initializes the hub
+     */
+    protected canSendHubCommand(fn:string):boolean {
+        if (this.hubNotApplied)
+            return false
+
+        if (!this.owner)
+            return true
+
+        const reconnectCount = this.owner.getReconnectCount?.() ?? 0
+        if (reconnectCount!==this.ownerReconnectCount) {
+            this.ownerReconnectCount = reconnectCount
+            this.setInitialState()
+        }
+
+        if (this.isOwnerReconnecting()) {
+            this.logger.logEvent({message:'warning', fn, reason:'reconnect in progress', skipped:true})
+            return false
+        }
+        return true
     }
 
     stopSensor(): Promise<boolean> {
@@ -105,7 +222,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
     }
 
     protected getRequiredCharacteristics():Array<string> {
-        return ['00000002-19ca-4651-86e5-fa29dcdd09d1','00000004-19ca-4651-86e5-fa29dcdd09d1']
+        return [MEASUREMENT_CHARACTERISTIC, RESPONSE_CHARACTERISTIC]
     }
 
     getDeviceType():DeviceType {
@@ -118,26 +235,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
         else if (this.peripheral?.getManufacturerData) {
             const manufacturerData = this.getManufacturerData()
 
-            if (manufacturerData?.startsWith('4a09')) {
-                const typeVal = Number('0x'+manufacturerData.substring(2,4))
-                
-                if (typeVal===9) {
-                    this.deviceType = 'click'
-                    this.encrypted = false
-                }
-                else if (typeVal===2) { 
-                    this.deviceType = 'right'
-                }
-                else if (typeVal===3) { 
-                    this.deviceType = 'left'
-                }
-                else if (typeVal===7) { 
-                    this.deviceType = 'ride-right'
-                }
-                else if (typeVal===8) { 
-                    this.deviceType = 'ride-left'
-                }
-            }
+            this.setDeviceTypeFromManufacturerData(manufacturerData)
             
         }
         
@@ -174,12 +272,31 @@ export class BleZwiftPlaySensor extends TBleSensor {
         return true
     }
 
+    /**
+     * Connects, asks the controller for its device information and returns the side it reports. Used to identify the
+     * halves of a twin controller where the announcement does not tell it. The caller has to stop the sensor
+     */
+    async requestSide():Promise<BleTwinSide|undefined> {
+        const info = new Promise<DeviceInformationContent>( done => this.once('hub-device-info', done))
+        const ready = await this.startSensor() && await this.subscribeResponses() && await this.pair()
+        return ready ? getSideFromDeviceInfo(await info) : undefined
+    }
+
+    // The buttons are deliberately not subscribed: the right half of a controller stops sending them - also to the
+    // left half - once it is told to stop notifying them, which happens when this sensor is stopped
+    protected async subscribeResponses():Promise<boolean> {
+        const res = await this.peripheral.subscribeSelected([RESPONSE_CHARACTERISTIC], this.onDataHandler)
+        return this.onSubscribeResult(res)
+    }
+
     async requestDataUpdate( dataId:number) {
         await this.sendHubRequest({dataId})
     }
 
     async setSimulationData( data?:SimulationParam) {
         try {
+            if (!this.canSendHubCommand('setSimulationData'))
+                return
 
             if (!this.isHubServiceActive) {
                 await this.initHubService(false)
@@ -212,6 +329,8 @@ export class BleZwiftPlaySensor extends TBleSensor {
             }
 
             await this.sendHubCommand( {simulation})
+            if (simulation.inclineX100!==undefined)
+                this.registerHubValue('inclineX100', simulation.inclineX100)
             await this.requestDataUpdate(512)
         }
         catch(err) {
@@ -233,6 +352,9 @@ export class BleZwiftPlaySensor extends TBleSensor {
     async setGearRatio( gearRatio:number):Promise<number> {
 
         try {
+            if (!this.canSendHubCommand('setGearRatio'))
+                return
+
             if (!this.isHubServiceActive) {
                 await this.initHubService()
             }
@@ -259,6 +381,8 @@ export class BleZwiftPlaySensor extends TBleSensor {
             }
 
             await this.sendHubCommand( {physical})
+            if (physical.gearRatioX10000!==undefined)
+                this.registerHubValue('gearRatiox10000', physical.gearRatioX10000)
             await this.requestDataUpdate(512)
         }
         catch(err) {
@@ -269,6 +393,50 @@ export class BleZwiftPlaySensor extends TBleSensor {
 
         return gearRatio
 
+    }
+
+    /**
+     * Some trainers (seen on a Justo 2 after a firmware update) accept the hub commands without applying them:
+     * the settings they report stay frozen at 0, whatever was sent. Once several different values have been sent
+     * and every report so far was 0, the hub is given up and 'hub-not-applied' is emitted, so that the owner can fall
+     * back to controlling the trainer via FTMS.
+     *
+     * Deliberately nothing else counts: reports lag behind the commands, are rounded or clamped, and some trainers
+     * do not report at all - none of this says that the commands were not applied
+     */
+    isHubNotApplied():boolean {
+        return this.hubNotApplied
+    }
+
+    protected registerHubValue(field:HubCheckedField, value:number) {
+        if (!this.isFM)
+            return
+        this.hubChecks[field].sent.add(value)
+    }
+
+    protected checkHubReport(settings?:DeviceSettingsSubContent) {
+        if (!this.isFM || this.hubNotApplied || !settings)
+            return
+
+        for (const field of HUB_CHECKED_FIELDS) {
+            const check = this.hubChecks[field]
+            const reported = settings[field]
+            // reports without a command before are not related to what was sent
+            if (check.sent.size===0 || reported===undefined)
+                continue
+
+            check.reports++
+            if (reported!==0)
+                check.nonZeroReported = true
+
+            if (check.sent.size>=HUB_FROZEN_MIN_VALUES && check.reports>=HUB_FROZEN_MIN_REPORTS && !check.nonZeroReported) {
+                this.hubNotApplied = true
+                const info = { field, sent: Array.from(check.sent), reports: check.reports }
+                this.logEvent({message:'hub not applied', ...info})
+                this.emit('hub-not-applied', info)
+                return
+            }
+        }
     }
 
     protected async sendPlayCommand( id:number, command: Buffer) {
@@ -374,7 +542,10 @@ export class BleZwiftPlaySensor extends TBleSensor {
     }
 
     async initHubService( setSimulation:boolean = true):Promise<boolean> {
-        
+
+        if (!this.canSendHubCommand('initHubService'))
+            return false
+
         if (!this.isHubServiceActive && this.initHubServicePromise!==undefined) {
             await this.initHubServicePromise            
         }
@@ -517,8 +688,15 @@ export class BleZwiftPlaySensor extends TBleSensor {
             this.tsLastRidingData = Date.now()
             const data = HubRidingData.fromBinary( m)
             this.emit('hub-riding-data', data)
-            
-            this.logEvent({ message:'riding data received',   power:data.power,  cadence:data.cadence, Speed:data.speedX100/100, heartrate:data.hR,  unknown1: data.unknown1, unknown2:data.unknown2})
+
+            // the trainer sends this about once a second, mostly unchanged: log only changes and a heartbeat
+            const content = { power:data.power,  cadence:data.cadence, Speed:data.speedX100/100, heartrate:data.hR,  unknown1: data.unknown1, unknown2:data.unknown2}
+            const key = JSON.stringify(content)
+            if (key!==this.prevRidingDataKey || this.tsLastRidingDataLog===undefined || this.tsLastRidingData-this.tsLastRidingDataLog>=1000) {
+                this.prevRidingDataKey = key
+                this.tsLastRidingDataLog = this.tsLastRidingData
+                this.logEvent({ message:'riding data received', ...content})
+            }
         }
         catch(err) {
             if (err instanceof RangeError && err.message==='premature EOF')
@@ -575,7 +753,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
             // Detect releases
             this.rideKeyPadStates.forEach((state, bit) => {
                 if (!currentPresses.has(bit) && state.pressed) {
-                    const keyName = buttonNames.get(bit)
+                    const keyName = this.getKeyName(buttonNames.get(bit))
                     const duration = Date.now() - state.timestamp
                     this.logEvent({message:'key pressed',key: keyName, name,address, duration, deviceType:this.deviceType})
                     this.emit('key-pressed', {key: keyName, duration, deviceType: this.deviceType})
@@ -601,6 +779,8 @@ export class BleZwiftPlaySensor extends TBleSensor {
                 const deviceInfo = DeviceInformationContent.fromBinary(payload)
                 this.emit('hub-device-info', deviceInfo)
                 this.logEvent({message:'hub device info update', deviceInfo})
+                this.logControllerInfo(deviceInfo)
+                this.reportSide(deviceInfo)
             }
             else if (messageType>=512 && messageType<526) {
                 const si = DeviceSettings.fromBinary(payload)
@@ -608,6 +788,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
                 this.emit('hub-settings', si?.subContent)
                 this.logEvent({message:'hub settings update', settings:si?.subContent})
                 this.prevHubSettings = si?.subContent
+                this.checkHubReport(si?.subContent)
             }
 
         // PB
@@ -693,7 +874,8 @@ export class BleZwiftPlaySensor extends TBleSensor {
         else {
             const len = data.length
 
-
+            if (data.subarray(0, 6).toString()==='RideOn')
+                this.requestControllerInfo()
 
             if (len==6 && data.toString()==='RideOn') {
                 this.encrypted = false
@@ -747,6 +929,71 @@ export class BleZwiftPlaySensor extends TBleSensor {
 
     }
 
+    // A half which is connected before it has been asked for its side reports it here. A side of undefined means that
+    // the controller has reported a type which is not one of a half
+    protected reportSide(info:DeviceInformationContent):void {
+        if (this.isFM || getTypeFromDeviceInfo(info)===undefined)
+            return
+
+        const {name,address,id} = this.peripheral?.getInfo()??{}
+        if (isZwiftTwinModel(name))
+            this.emit('twin-side', {address, id, side:getSideFromDeviceInfo(info)})
+    }
+
+    // Controllers report their device type (and serial number, which starts with it) on request. That tells the side
+    // of a controller with two halves, also where no manufacturer data is available. Only logged for now
+    protected requestControllerInfo():void {
+        if (this.isFM || this.isControllerInfoRequested)
+            return
+        this.isControllerInfoRequested = true
+
+        this.sendHubRequest({dataId:0})
+            .catch( err => this.logEvent({message:'warning', fn:'requestControllerInfo', error:err.message}))
+    }
+
+    /**
+     * Checks if the controller still answers: asks for its device information, which every half reports on request.
+     * Does not touch the subscriptions of the buttons
+     *
+     * @param timeout how long the answer is waited for (ms)
+     */
+    async probe(timeout:number = 5000):Promise<boolean> {
+        if (this.isFM || !this.isConnected() || !this.canSendHubCommand('probe'))
+            return false
+
+        let onInfo:()=>void
+        let timer:ReturnType<typeof setTimeout>
+        const answered = new Promise<boolean>( done => {
+            onInfo = ()=>done(true)
+            this.once('hub-device-info', onInfo)
+            timer = setTimeout( ()=>done(false), timeout)
+        })
+
+        try {
+            await this.sendHubRequest({dataId:0})
+            return await answered
+        }
+        catch {
+            return false
+        }
+        finally {
+            clearTimeout(timer)
+            this.off('hub-device-info', onInfo)
+        }
+    }
+
+    protected logControllerInfo(info:DeviceInformationContent):void {
+        if (this.isFM)
+            return
+
+        const {name,address} = this.peripheral?.getInfo()??{}
+        const {serialNumber, unknown10, hardwareVersion} = info
+        const serialPrefix = serialNumber?.includes('-') ? serialNumber.split('-')[0] : undefined
+
+        this.logEvent({message:'controller info', name, address, reportedType:unknown10, serialPrefix,
+            hwVersion:hardwareVersion, manufacturerData:this.getManufacturerData()})
+    }
+
     async read(characteristic: string, ignoreErrors: boolean=false): Promise<Buffer | null> {
         try {
             return await super.read(characteristic)
@@ -766,7 +1013,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
             const paired = await this.pairPromise
             this.pairPromise = undefined
             if (paired)
-                return
+                return true
         }
 
         let manufacturerData:string
@@ -779,25 +1026,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
             else if (this.peripheral?.getManufacturerData) {
                 manufacturerData = this.getManufacturerData()
 
-                if (manufacturerData?.startsWith('4a09')) {
-                    const typeVal = Number('0x'+manufacturerData.substring(2,4))
-                    if (typeVal===9) {
-                        this.deviceType = 'click'
-                        this.encrypted = false
-                    }
-                    else if (typeVal===2) { 
-                        this.deviceType = 'right'
-                    }
-                    else if (typeVal===3) { 
-                        this.deviceType = 'left'
-                    }
-                    else if (typeVal===7) { 
-                        this.deviceType = 'ride-right'
-                    }
-                    else if (typeVal===8) { 
-                        this.deviceType = 'ride-left'
-                    }
-                }
+                this.setDeviceTypeFromManufacturerData(manufacturerData)
                 
             }
             
@@ -817,6 +1046,10 @@ export class BleZwiftPlaySensor extends TBleSensor {
 
             if (this.isFM) {
                 message = Buffer.concat( [ Buffer.from('RideOn'), Buffer.from( [0x02, 0x01]) ] ) 
+            }
+            else if (this.isClickV2()) {
+                // Click v2 expects the 8 byte start command (same as BikeControl)
+                message = Buffer.concat( [ Buffer.from('RideOn'), Buffer.from( [0x02, 0x03]) ] )
             }
             else if (this.encrypted) {
                 const { publicKey, privateKey } = this.createKeyPair()
@@ -849,6 +1082,49 @@ export class BleZwiftPlaySensor extends TBleSensor {
 
     reset(): void {
         // 
+    }
+
+    protected setDeviceTypeFromManufacturerData(manufacturerData:string|undefined) {
+        if (!manufacturerData?.startsWith('4a09'))
+            return
+
+        const deviceType = ZWIFT_DEVICE_TYPES[Number('0x'+manufacturerData.substring(4,6))]
+        if (!deviceType)
+            return
+
+        this.deviceType = deviceType
+        if (deviceType==='click')
+            this.encrypted = false
+    }
+
+    // Click v2 uses the Ride keypad format, but its +/- buttons should behave like the Click v1 +/-
+    // (right "+" reports r-shift-up, left "-" reports l-shift-up)
+    protected getKeyName(rideKeyName:string):string {
+        this.getDeviceType() // resolves the type from the manufacturer data, in case a key arrives first
+        if (!this.isClickV2() && !this.isUnidentifiedClickV2())
+            return rideKeyName
+        if (rideKeyName==='r-shift-up') return 'up'
+        if (rideKeyName==='l-shift-up') return 'down'
+        return rideKeyName
+    }
+
+    protected isClickV2():boolean {
+        return this.deviceType==='click-v2-left' || this.deviceType==='click-v2-right'
+    }
+
+    // Some platforms (older desktop apps) do not provide manufacturer data, so a Click v2 is taken for a Click v1.
+    // Only to be used for Ride keypad messages: a "Zwift Click" which sends those is a v2, a v1 uses its own message.
+    // Deliberately not part of isClickV2(), which also selects the start command used for pairing
+    protected isUnidentifiedClickV2():boolean {
+        const {name,address} = this.peripheral?.getInfo()??{}
+        if (name!=='Zwift Click' || this.getManufacturerData())
+            return false
+
+        if (!this.isClickV2FallbackLogged) {
+            this.isClickV2FallbackLogged = true
+            this.logEvent({message:'Zwift Click v2 assumed, no manufacturer data', name, address})
+        }
+        return true
     }
 
     getManufacturerData() : string {
@@ -909,6 +1185,8 @@ export class BleZwiftPlaySensor extends TBleSensor {
         delete this.initHubServicePromise
         delete this.prevHubSettings
         this.rideKeyPadStates = new Map()
+        this.isClickV2FallbackLogged = false
+        this.isControllerInfoRequested = false
         this.clearPendingMeasurement()
 
     }

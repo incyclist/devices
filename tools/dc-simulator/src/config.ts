@@ -52,8 +52,24 @@ export const parseConfig = async (file:string) => {
         props.power = target.power
         delete target.power
     }
-    
-    
+    // optional FTMS feature flags: { "simulation": bool, "powerTarget": bool, "resistanceTarget": bool }
+    if (target.ftms) {
+        props.ftms = target.ftms
+        delete target.ftms
+    }
+
+    // optional static services: [{ "uuid", "characteristics": [{ "uuid", "properties", "value" }] }]
+    if (target.services) {
+        props.services = target.services
+        delete target.services
+    }
+
+    // optional trainer with virtual shifting: { "riderWeight", "bikeWeight", "defaultGearRatio", ... }
+    if (target.trainer) {
+        props.trainer = target.trainer
+        delete target.trainer
+    }
+
     const emulator= new Emulator({...props,name,uuids})
 
     return {config:target,emulator}

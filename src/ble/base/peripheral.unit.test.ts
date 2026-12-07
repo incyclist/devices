@@ -74,6 +74,195 @@ class MockRawPeripheral extends EventEmitter {
 
 describe('BlePeripheral', () => {
 
+    // On a stalled BLE stack (observed: WebBLE on Linux) unsubscribe/disconnect never settle. disconnect()
+    // used to hang forever and leave `disconnecting` set, which made every later write() return an empty
+    // buffer, so the device could never recover.
+    describe('disconnect on a stalled BLE stack', () => {
+
+        const setup = () => {
+            const raw = new MockRawPeripheral()
+            const announcement: any = { peripheral: raw, serviceUUIDs: [] }
+            const p: any = new BlePeripheral(announcement)
+            p.connected = true
+            p.logEvent = () => {}
+            p.ble = { unregisterConnected: vi.fn() }
+
+            const c = new MockChar(CP)
+            // stopNotifications never answers
+            c.unsubscribe = () => {}
+            p.characteristics = { [beautifyUUID(CP)]: c }
+            p.subscribed = [{ uuid: beautifyUUID(CP), callback: () => {} }]
+
+            return { p, raw }
+        }
+
+        beforeEach(() => { vi.useFakeTimers() })
+        afterEach(() => { vi.useRealTimers() })
+
+        test('does not wait forever for unsubscribe, and always resets the disconnecting flag', async () => {
+            const { p } = setup()
+
+            const promise = p.disconnect()
+            await vi.advanceTimersByTimeAsync(10000)
+
+            await expect(promise).resolves.toBe(true)
+            expect(p.disconnecting).toBe(false)
+            expect(p.isConnected()).toBe(false)
+        })
+
+        test('does not wait forever for disconnectAsync', async () => {
+            const { p, raw } = setup()
+            p.subscribed = []
+            raw.disconnectAsync = () => new Promise<void>(() => {})
+
+            const promise = p.disconnect()
+            await vi.advanceTimersByTimeAsync(10000)
+
+            await expect(promise).resolves.toBe(true)
+            expect(p.disconnecting).toBe(false)
+        })
+
+        test('resets the disconnecting flag when a step throws', async () => {
+            const { p } = setup()
+            p.subscribed = []
+            p.ble.unregisterConnected = () => { throw new Error('boom') }
+
+            await expect(p.disconnect()).rejects.toThrow('boom')
+            expect(p.disconnecting).toBe(false)
+        })
+    })
+
+    describe('characteristics verification after a reconnect', () => {
+
+        const FTMS_DATA = '2AD2'
+        const DEVICE_NAME = '2A00'
+
+        class DiscoveryPeripheral extends MockRawPeripheral {
+            chars: string[] = []
+            async discoverSomeServicesAndCharacteristicsAsync(_s: string[], _c: string[]) {
+                return { services: this.discovered, characteristics: this.chars.map( uuid => new MockChar(uuid)) }
+            }
+        }
+
+        const setup = () => {
+            const raw = new DiscoveryPeripheral()
+            const announcement: any = { peripheral: raw, serviceUUIDs: [] }
+            const p: any = new BlePeripheral(announcement)
+            p.connected = true
+            p.logEvent = () => {}
+            p.ble = { unregisterConnected: vi.fn() }
+            return { p, raw }
+        }
+
+        test('reports nothing missing when the same characteristics are exposed again', async () => {
+            const { p, raw } = setup()
+            raw.chars = [FTMS_DATA, DEVICE_NAME]
+            await p.discoverAllCharacteristics()
+            await p.disconnect(true)
+            p.connected = true
+
+            const res = await p.verifyCharacteristics()
+
+            expect(res).toEqual({ missing: [], missingUsed: [] })
+        })
+
+        test('reports a characteristic that is no longer exposed, and whether it had been used', async () => {
+            const { p, raw } = setup()
+            raw.chars = [FTMS_DATA, DEVICE_NAME]
+            await p.discoverAllCharacteristics()
+            await p.read(FTMS_DATA)
+            await p.disconnect(true)
+            p.connected = true
+
+            raw.chars = [DEVICE_NAME]
+            const res = await p.verifyCharacteristics()
+
+            expect(res).toEqual({ missing: [beautifyUUID(FTMS_DATA)], missingUsed: [beautifyUUID(FTMS_DATA)] })
+        })
+
+        test('a missing characteristic that was never used is not reported as used', async () => {
+            const { p, raw } = setup()
+            raw.chars = [FTMS_DATA, DEVICE_NAME]
+            await p.discoverAllCharacteristics()
+            await p.read(FTMS_DATA)
+            await p.disconnect(true)
+            p.connected = true
+
+            raw.chars = [FTMS_DATA]
+            const res = await p.verifyCharacteristics()
+
+            expect(res).toEqual({ missing: [beautifyUUID(DEVICE_NAME)], missingUsed: [] })
+        })
+
+        test('subscribe and write mark a characteristic as used', async () => {
+            const { p, raw } = setup()
+            raw.chars = [FTMS_DATA, CP, DEVICE_NAME]
+            await p.discoverAllCharacteristics()
+            await p.subscribe(FTMS_DATA, () => {})
+            await p.write(CP, Buffer.from([0]), { withoutResponse: true })
+            await p.disconnect(true)
+            p.connected = true
+
+            raw.chars = [DEVICE_NAME]
+            const res = await p.verifyCharacteristics()
+
+            expect(res.missingUsed.sort()).toEqual([beautifyUUID(CP), beautifyUUID(FTMS_DATA)].sort())
+        })
+
+        test('runs a discovery first if none has completed on the new connection', async () => {
+            const { p, raw } = setup()
+            raw.chars = [FTMS_DATA]
+            await p.discoverAllCharacteristics()
+            await p.disconnect(true)
+            p.connected = true
+            raw.chars = []
+
+            const res = await p.verifyCharacteristics()
+
+            expect(res.missing).toEqual([beautifyUUID(FTMS_DATA)])
+        })
+
+        test('nothing is reported while not connected', async () => {
+            const { p } = setup()
+            p.connected = false
+            await expect(p.verifyCharacteristics()).resolves.toEqual({ missing: [], missingUsed: [] })
+        })
+
+        test('releaseLink sends a disconnect and ignores errors', async () => {
+            const { p, raw } = setup()
+            raw.disconnectAsync = vi.fn().mockRejectedValue(new Error('not connected'))
+
+            await expect(p.releaseLink()).resolves.toBeUndefined()
+            expect(raw.disconnectAsync).toHaveBeenCalledTimes(1)
+        })
+
+        test('releaseLink falls back to the callback based disconnect if disconnectAsync is not supported', async () => {
+            const { p, raw } = setup()
+            ;(raw as any).disconnectAsync = undefined
+            const disconnect = vi.fn( (cb: () => void) => { cb(); return Promise.resolve() })
+            raw.disconnect = disconnect as any
+
+            await expect(p.releaseLink()).resolves.toBeUndefined()
+            expect(disconnect).toHaveBeenCalledTimes(1)
+        })
+
+        test('releaseLink does not wait forever for a stalled stack', async () => {
+            vi.useFakeTimers()
+            try {
+                const { p, raw } = setup()
+                raw.disconnectAsync = () => new Promise<void>(() => {})
+
+                const promise = p.releaseLink()
+                await vi.advanceTimersByTimeAsync(5000)
+
+                await expect(promise).resolves.toBeUndefined()
+            }
+            finally {
+                vi.useRealTimers()
+            }
+        })
+    })
+
     describe('write (FIXES_BACKLOG #25)', () => {
 
         const setup = () => {
@@ -116,6 +305,16 @@ describe('BlePeripheral', () => {
             const promise = p.write(CP, Buffer.from([0x00]))
 
             await expect(promise).rejects.toThrow('gatt write failed')
+            expect(c.listenerCount('data')).toBe(0)
+        })
+
+        test('a failing subscribe rejects the write without sending any data', async () => {
+            const { p, c } = setup()
+            p.subscribe = vi.fn().mockRejectedValue(new Error('subscribe failed'))
+            c.write = vi.fn()
+
+            await expect(p.write(CP, Buffer.from([0x00]))).rejects.toThrow('subscribe failed')
+            expect(c.write).not.toHaveBeenCalled()
             expect(c.listenerCount('data')).toBe(0)
         })
 

@@ -1,10 +1,11 @@
 import { LegacyProfile } from "../../antv2/types.js";
 import { BleProtocol, BleWriteProps, IBlePeripheral  } from "../types.js";
 import { FtmsServiceData, IndoorBikeData, IndoorBikeFeatures } from "./types.js";
-import { FTMS, FTMS_CP, FTMS_STATUS, INDOOR_BIKE_DATA, ROWER_DATA, TREADMILL_DATA } from "../consts.js";
+import { CSP, FTMS, FTMS_CP, FTMS_STATUS, HRS, INDOOR_BIKE_DATA, ROWER_DATA, TREADMILL_DATA } from "../consts.js";
+import { parseHeartRate } from "../characteristics/hr/measurement.js";
 import { TBleSensor } from "../base/sensor.js";
 import { beautifyUUID, bit, matches } from "../utils.js";
-import { IndoorBikeDataFlag, FitnessMachineStatusOpCode, FitnessMachineFeatureFlag, TargetSettingFeatureFlag, OpCode, OpCodeResut as OpCodeResult, ZWIFT_PLAY_UUID } from "./consts.js";
+import { IndoorBikeDataFlag, FitnessMachineStatusOpCode, FitnessMachineFeatureFlag, TargetSettingFeatureFlag, OpCode, OpCodeResut as OpCodeResult, ZWIFT_PLAY_UUID, ZWIFT_FC82_UUID, ZWIFT_SYNC_RX_UUID } from "./consts.js";
 import { InteruptableTask, TaskState } from "../../utils/task.js";
 import { BlePeripheral } from "../base/peripheral.js";
 import { Sport } from "../../types/sport.js";
@@ -246,6 +247,9 @@ export default class BleFitnessMachineDevice extends TBleSensor {
         if (res === OpCodeResult.ControlNotPermitted) {
             this.hasControl = false
         }
+        if (res!==OpCodeResult.Success) {
+            this.logEvent({message: 'setTargetResistanceLevel failed', device:this.getName(), resistanceLevel, result:String(res)})
+        }
         return ( res===OpCodeResult.Success)
     }
 
@@ -268,19 +272,7 @@ export default class BleFitnessMachineDevice extends TBleSensor {
             return { ...this.data, raw:'<empty>'};
 
         try {
-            if (data.length === 1) {
-                this.data.heartrate = data.readUInt8(0);
-            }
-            else {
-                const flags = data.readUInt8(0);
-
-                if ( (flags & 0x1) === 0) {
-                    this.data.heartrate = data.readUInt8(1);
-                }
-                else {
-                    this.data.heartrate = data.readUInt16LE(1);
-                }
-            }
+            this.data.heartrate = parseHeartRate(data);
         }
         catch (err:any) {
             if (!this.hrmParseErrorLogged) {
@@ -633,9 +625,8 @@ export default class BleFitnessMachineDevice extends TBleSensor {
         const buffer = data ? Buffer.from(data) : undefined
         try {
 
-            const services = this.peripheral?.services || []
-            let power = services.some( s => matches(s.uuid,'1818'))  // Cycling Power
-            let heartrate = services.some( s => matches(s.uuid,'180d'))  // Heart Rate
+            let power = this.hasService(CSP)
+            let heartrate = this.hasService(HRS)
             const dataLength = buffer?.length??0
 
             const fitnessMachine = dataLength>=4 ? buffer!.readUInt32LE(0) : 0
@@ -675,6 +666,21 @@ export default class BleFitnessMachineDevice extends TBleSensor {
 
     supportsVirtualShifting(): boolean {
         return this.getSupportedServiceUUids()?.some( s=> matches(s,ZWIFT_PLAY_UUID))
+    }
+
+    /**
+     * Whether the device offers the Zwift protocol under the FC82 service.
+     *
+     * The service alone is trusted as long as no characteristics have been discovered. Once they are
+     * known, the command characteristic of the protocol must be one of them
+     */
+    supportsVirtualShiftingViaFC82(): boolean {
+        const hasService = this.getSupportedServiceUUids()?.some( s=> matches(s,ZWIFT_FC82_UUID))
+        if (!hasService)
+            return false
+
+        const characteristics = this.peripheral?.getKnownCharacteristics?.() ?? []
+        return characteristics.length===0 || characteristics.some( c=> matches(c,ZWIFT_SYNC_RX_UUID))
     }
 
 
@@ -805,6 +811,11 @@ export default class BleFitnessMachineDevice extends TBleSensor {
 
             const responseData = Buffer.from(res)
 
+            // The peripheral answers with an empty buffer when it is disconnecting/disconnected.
+            // Report that as such instead of failing in readUInt8() with a misleading RangeError
+            if (responseData.length<3)
+                throw new Error('not connected')
+
             const opCode = responseData.readUInt8(0)
             const request = responseData.readUInt8(1)
             const result = responseData.readUInt8(2)
@@ -852,8 +863,8 @@ export default class BleFitnessMachineDevice extends TBleSensor {
     async setIndoorBikeSimulation( windSpeed:number, gradient:number, crr:number, cw:number): Promise<boolean> {
 
 
-        // If we know from features flag that setPower is not supported, just ignore
-        if (this.features?.setPower===false)
+        // If we know from features flag that setSlope is not supported, just ignore
+        if (this.features?.setSlope===false)
             return true;
 
         this.logEvent( {message:'setIndoorBikeSimulation', device:this.getName(), windSpeed, gradient, crr, cw})

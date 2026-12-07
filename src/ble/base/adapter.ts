@@ -8,10 +8,18 @@ import ICyclingMode from "../../modes/types.js";
 import { BleMultiTransportInterfaceFactory } from "../factories/interface-factory.js";
 import { InteruptableTask, TaskState } from "../../utils/task.js";
 import { TBleSensor } from "./sensor.js";
-import { resolveNextTick } from "../../utils/utils.js";
+import { resolveNextTick, sleep } from "../../utils/utils.js";
+import { HRS } from "../consts.js";
 
 
-export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice extends TBleSensor>  extends IncyclistDevice<BleDeviceProperties>  { 
+export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice extends TBleSensor>  extends IncyclistDevice<BleDeviceProperties>  {
+
+    // backstop bound for runStop()'s wait on a previous start's underlying promise - see runStop()
+    protected static readonly STOP_WAIT_BOUND_MS = 10000
+
+    protected getStopWaitBound():number {
+        return BleAdapter.STOP_WAIT_BOUND_MS
+    }
 
     protected deviceData: TDeviceData
     protected dataMsgCount: number
@@ -40,12 +48,10 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
     getUniqueName(): string {
         const settings:BleDeviceSettings = this.settings as BleDeviceSettings
 
-        if (settings.name?.match(/\d/g) || settings.address===undefined)      
+        if (this.getName().match(/\d/g) || settings.address===undefined)      
             return this.getName()
         else {
-            const id = (settings.id ?? settings.address ?? '').replace(/[:\-]/g, '')
-
-
+            const id = (settings.id ?? settings.address ?? '').replace(/[:\-.]/g, '')
             const addressHash = id.length > 4 ? id.slice(-4).toUpperCase() : id.toUpperCase() 
             return `${this.getName()} ${addressHash}`
         }
@@ -102,6 +108,10 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
     }
 
 
+    protected cancelPeripheralWait(ble:IBleInterface<any>):void {
+        ble.cancelWait?.(this.settings)
+    }
+
     async close():Promise<boolean> { 
         return true
     
@@ -149,6 +159,16 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
         return this.device?.isConnected()
     }
 
+    /**
+     * Returns true while the sensor is re-establishing a lost BLE link (connect, discovery, subscribe).
+     *
+     * During that time no data is delivered, but the adapter must not be restarted, as the
+     * reconnect is already in progress and bounded in time
+     */
+    isReconnecting():boolean {
+        return this.getSensor()?.isReconnectBusy() ?? false
+    }
+
     resetData() {
         super.resetData()
         this.dataMsgCount = 0;        
@@ -185,6 +205,10 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
 
     getName(): string {
         const settings = this.settings as BleDeviceSettings
+
+        const id = (settings.id ?? settings.address ?? '').replace(/[:\-]/g, '')
+        const addressHash = id.length > 4 ? id.slice(-4).toUpperCase() : id.toUpperCase() 
+
         return settings.name || settings.id || settings.address
     }
 
@@ -336,7 +360,12 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
             timeout: startProps?.timeout ?? this.getDefaultStartupTimeout(),
             name:'start',
             errorOnTimeout: false,
-            log: this.logEvent.bind(this)
+            log: this.logEvent.bind(this),
+            // this task being stopped/timed out doesn't by itself interrupt a still-running
+            // waitForPeripheral() underneath (startSensor() has no way to see it) - without this,
+            // stop() can be left awaiting that wait's own, much longer, timeout (interfaces that
+            // support it settle this immediately; others are unaffected, same as pauseDiscovery())
+            onCancel: ()=>{ this.cancelPeripheralWait(ble) }
         })
 
         this.startPromise = this.runStartTask(ble)
@@ -361,8 +390,74 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
         return this.startTask?.isRunning()
     }
 
+    /**
+     * A start that ends because the sensor was not found in time (start timeout, or the start was cancelled while
+     * waiting for the peripheral) is an expected outcome and not an error
+     */
+    protected isExpectedStartFailure(err:any):boolean {
+        const message = err?.message
+        return message==='peripheral wait cancelled' || message==='peripheral not found' || 
+                message==='wifi device wait cancelled' || message==='wifi device wait abandoned'
+    }
+
+    protected keyPressedHandler?: (event:any)=>void
+
+    /**
+     * Starts the sensor of a controller (a device that only sends data when a button is pressed) and forwards the 
+     * key-pressed events of the sensor
+     * 
+     * @param start  starts the sensor (the base implementation of startSensor())
+     */
+    protected async startControllerSensor(start:()=>Promise<boolean>):Promise<boolean> {
+        try {
+            const connected = await start()
+            if (connected)
+                this.forwardKeyPressed()
+            return connected
+        }
+        catch ( err:any)  {
+            if (this.isExpectedStartFailure(err))
+                this.logEvent({message:'start result: not found', reason:err.message, device:this.getName(), interface:this.getInterface()})
+            else
+                this.logEvent({message:'error', fn:'startSensor', error:err.message, stack:err.stack})
+            return false
+        }
+    }
+
+    protected forwardKeyPressed():void {
+        const sensor = this.getSensor() as any
+
+        if (this.keyPressedHandler) {
+            sensor.off('key-pressed', this.keyPressedHandler)    
+        }
+        else {
+            this.keyPressedHandler = this.onKeyPressed.bind(this)
+        }
+        sensor.on('key-pressed', this.keyPressedHandler)
+    }
+
+    protected onKeyPressed(event:any):void {
+        this.emit('key-pressed',this.getSettings(), event)                
+    }
+
+    protected logStartFailure(err:any):void {
+        const logProps = {device:this.getName(),interface:this.getInterface(), protocol:this.getProtocolName()}
+
+        if (this.isExpectedStartFailure(err))
+            this.logEvent({message: 'start result: not found', reason: err.message, ...logProps})
+        else
+            this.logEvent({message: 'start result: error', error: err.message, ...logProps})
+    }
+
     protected hasData() {
         return this.dataMsgCount>0
+    }
+
+    // some sensors are not constantly sending data. 
+    // These sensors should overwrite this funtion and return false
+    // the default implemention returns 
+    protected shouldWaitForData():boolean  {
+        return true
     }
 
     protected async waitForInitialData(startupTimeout):Promise<void> {
@@ -405,6 +500,27 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
 
     protected async checkCapabilities():Promise<void> {
         // to be implemeted by controllable adapters
+    }
+
+    /**
+     * Adds the HeartRate capability if the device also offers the Heart Rate service
+     *
+     * The capability is never removed again: an incomplete service discovery must not delete the heart rate
+     * selection of the user
+     *
+     * @returns true if the capability has been added
+     */
+    protected addHeartRateCapability():boolean {
+        if (this.capabilities.includes(IncyclistCapability.HeartRate) || !this.getSensor()?.hasService(HRS))
+            return false
+
+        this.capabilities.push(IncyclistCapability.HeartRate)
+        return true
+    }
+
+    protected emitCapabilitiesChanged():void {
+        this.logEvent({message:'device capabilities updated', name:this.getSettings().name, interface:this.getSettings().interface,capabilities: this.capabilities})    
+        this.emit('device-info', this.getSettings(), {capabilities:this.capabilities})
     }
 
     protected async initControl(_props?:BleStartProperties):Promise<void> {
@@ -489,7 +605,9 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
                 await this.initControlBestEffort(startProps)
             }
 
-            await this.waitForInitialData(timeout)
+            if (this.shouldWaitForData()) {
+                await this.waitForInitialData(timeout)
+            }
 
             this.stopped = false;    
             this.started = true;
@@ -508,7 +626,7 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
             return true;
         }
         catch(err:any) {
-            this.logEvent({message: 'start result: error', error: err.message,stack:err.stack,device:this.getName(),interface:this.getInterface(), protocol:this.getProtocolName()})
+            this.logStartFailure(err)
             this.started = false;
             this.stopped = true;      
             const ble = this.getBle()
@@ -529,7 +647,8 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
         const sensor = this.getSensor();
         let connected = await sensor.startSensor()
 
-        const subscribed = await sensor.subscribe()
+        // no point in subscribing (service discovery, writes) if the connection failed
+        const subscribed = connected ? await sensor.subscribe() : false
 
         // FIXES_BACKLOG #26: subscribe() can come back false even though the physical BLE connect
         // just succeeded - e.g. BlePeripheral.subscribeSelected() detected that a service the
@@ -597,7 +716,13 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
 
 
         // make sure that the sensor is unregistering all subscriptions (otherwise it might re-use)
-        await sensor.getPeripheral().disconnect()
+        // (disconnect() is time-bounded, a failure must not prevent the restart itself)
+        try {
+            await sensor.getPeripheral().disconnect()
+        }
+        catch(err) {
+            this.logEvent({message:'restart: disconnect failed', device:this.getName(), interface:this.getInterface(), reason:err?.message})
+        }
         const success = await super.restart(pause)
         return success;
 
@@ -639,7 +764,21 @@ export default class BleAdapter<TDeviceData extends BleDeviceData, TDevice exten
             // prior run has genuinely settled (completed, errored, or hit its own timeout). Without
             // this, a subsequent start() could begin while the previous run's GATT operations were
             // still physically in flight, colliding with them.
-            await task.getUnderlyingPromise()?.catch(()=>{})
+            //
+            // Bounded as a backstop: the task's onCancel hook above (cancelWait()) is what actually
+            // interrupts a still-pending wait underneath, promptly, for the interfaces that support
+            // it. This bound only matters if that didn't happen - an interface with no cancelWait(),
+            // or some other promise in the chain that genuinely never settles - so stop() still
+            // returns instead of leaving the caller (and whatever it's waiting to do next) stuck.
+            const underlying = task.getUnderlyingPromise()
+            if (underlying !== undefined) {
+                const settled = await Promise.race([
+                    underlying.then(()=>true).catch(()=>true),
+                    sleep(this.getStopWaitBound()).then(()=>false),
+                ])
+                if (!settled)
+                    this.logEvent({message:'stop(): the previous start is still running past its bound, proceeding anyway', device:this.getName(),interface:this.getInterface()})
+            }
         }
 
         // make sure that we restart upon next start() call, even if the stop fails

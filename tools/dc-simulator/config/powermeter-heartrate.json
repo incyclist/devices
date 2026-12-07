@@ -1,0 +1,41 @@
+{
+    "addresses":["192.168.1.1"],
+    "subtypes":[],
+    "name":"DCSIM PWR HRM",
+    "fqdn":"DCSIM PWR HRM._wahoo-fitness-tnp._tcp.local",
+    "host":"DCSIM PWR HRM.local",
+    "referer":{
+      "address":"192.168.1.1",
+      "family":"IPv4",
+      "port":5353,
+      "size":433},
+    "port":36866,
+    "type":"wahoo-fitness-tnp",
+    "protocol":"tcp",
+    "disableIPv6":true,
+    "txt":{
+      "ble-service-uuids":"0x180F,0x1818,0x180D,00000001-1306-8CE3-4C24-74AF9B6AC63F",
+      "mac-address":"EC-DA-3B-1C-F9-ED",
+      "serial-number":"334300238"
+    },
+    "services": [
+      { "uuid": "180F", "characteristics": [
+        { "uuid": "2A19", "properties": ["read"], "value": "64" }
+      ]},
+      { "uuid": "180D", "characteristics": [
+        { "uuid": "2A38", "properties": ["read"], "value": "01" },
+        { "uuid": "2A39", "properties": ["write"] }
+      ]},
+      { "uuid": "FFE0", "characteristics": [
+        { "uuid": "FFE1", "properties": ["read", "writeWithoutResponse", "write"] }
+      ]},
+      { "uuid": "00000001-1306-8CE3-4C24-74AF9B6AC63F", "characteristics": [
+        { "uuid": "00000002-1306-8CE3-4C24-74AF9B6AC63F", "properties": ["write", "indicate"] },
+        { "uuid": "00000003-1306-8CE3-4C24-74AF9B6AC63F", "properties": ["write", "indicate"] },
+        { "uuid": "00000004-1306-8CE3-4C24-74AF9B6AC63F", "properties": ["write", "notify"] }
+      ]},
+      { "uuid": "FEF6", "characteristics": [
+        { "uuid": "005F0003-2FF2-4ED5-B045-4C7463617865", "properties": ["read", "writeWithoutResponse", "write"] }
+      ]}
+    ]
+}

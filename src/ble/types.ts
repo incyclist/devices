@@ -3,7 +3,7 @@ import { EventLogger } from "gd-eventlog";
 import { DeviceProperties, DeviceSettings, DeviceStartProperties, IncyclistInterface, IncyclistScanProps,InterfaceProps } from "../types/index.js";
 
 
-export type BleProtocol = 'hr' | 'fm' | 'cp' | 'tacx' | 'wahoo' | 'bkool' | 'elite' | 'csc' | 'zwift-play'
+export type BleProtocol = 'hr' | 'fm' | 'cp' | 'tacx' | 'wahoo' | 'bkool' | 'elite' | 'csc' | 'zwift-play' | 'openbikecontrol'
 export type BleInterfaceState  =  'unknown' | 'resetting' | 'unsupported' | 'unauthorized' | 'poweredOff'|  'poweredOn'
 
 
@@ -80,6 +80,8 @@ export interface BlePeripheralAnnouncement extends PeripheralAnnouncement {
     manufacturerData?: Buffer;
     serviceData?: Array<ServiceData>
     peripheral: BleRawPeripheral
+    /** side reported by a half of a twin controller, where the announcement does not tell it */
+    side?: BleTwinSide
 }
 
 export interface BlePeripheralInfo {
@@ -114,6 +116,33 @@ export interface BleDeviceIdentifier {
     name?: string;
 }
 
+export type BleTwinSide = 'left'|'right'
+
+export interface BleTwinHalf {
+    address: string
+    id?: string
+}
+
+/**
+ * - connected:  the link is up
+ * - connecting: the link is being set up, or is silent and about to be set up again
+ * - found:      switched on and in range, but no link
+ * - not-found:  not seen
+ */
+export type BleTwinHalfState = 'connected'|'connecting'|'found'|'not-found'
+
+export interface BleTwinHalfStatus {
+    /** undefined as long as the side of the half is not known */
+    side?: BleTwinSide
+    address: string
+    state: BleTwinHalfState
+}
+
+/** The connection state of each half of a controller with two halves */
+export interface BleTwinConnectionState {
+    halves: BleTwinHalfStatus[]
+}
+
 export interface BleDeviceSettings extends DeviceSettings {
     id?: string;
     protocol: BleProtocol;
@@ -121,6 +150,10 @@ export interface BleDeviceSettings extends DeviceSettings {
     address?: string;    
     name?: string;
     services?: string
+    /** set for one half of a controller with two halves */
+    side?: BleTwinSide
+    /** set once both halves of a controller are known to belong together */
+    halves?: Partial<Record<BleTwinSide,BleTwinHalf>>
 }
 
 
@@ -219,6 +252,11 @@ export interface IBleInterface<T extends PeripheralAnnouncement> extends Incycli
     createPeripheralFromSettings(settings:DeviceSettings):IBlePeripheral
     createDeviceSetting(announcement: T):DeviceSettings
     waitForPeripheral(settings:DeviceSettings): Promise<IBlePeripheral>
+    // settles (rejects) a specific device's still-pending waitForPeripheral(), if any - lets a
+    // cancelled/timed-out start interrupt that wait immediately instead of leaving it to its own,
+    // much longer, internal timeout. Optional: an interface whose waitForPeripheral() has no
+    // comparable internal wait (or settles quickly on its own) doesn't need one.
+    cancelWait?(settings:DeviceSettings): void
     pauseDiscovery?():Promise<void>
     resumeDiscovery?():Promise<void>
 
@@ -256,8 +294,19 @@ export interface IBlePeripheral {
     getInfo():BleDeviceIdentifier
     getAnnouncedServices(): string[]
     getDiscoveredServices(): string[]
+    /** the UUIDs of the characteristics discovered so far */
+    getKnownCharacteristics?(): string[]
 
     getInterface():IBleInterface<any>
+
+    /**
+     * After a reconnect: which characteristics that the peripheral exposed before are missing now,
+     * and which of those had been read/written/subscribed to (`missingUsed`)
+     */
+    verifyCharacteristics?():Promise<{missing:string[], missingUsed:string[]}>
+
+    /** tells the BLE stack that the link is gone, before a reconnect is attempted. Never rejects */
+    releaseLink?():Promise<void>
 
 }
 

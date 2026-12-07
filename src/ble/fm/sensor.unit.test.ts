@@ -112,6 +112,15 @@ describe('BleFitnessMachineDevice',()=>{
             ftms.isSubscribed = jest.fn().mockReturnValue(true)
         })
 
+        test('an empty response (peripheral disconnecting/disconnected) is reported as "not connected", not as a buffer RangeError',async ()=>{
+            ftms.write = jest.fn().mockResolvedValue(Buffer.from([]))
+
+            const result = await ftms.writeFtmsMessage(0x05, Buffer.from([0x05,0x9a,0x00]))
+
+            expect(result).toBe(0x04)   // OpCodeResut.OperationFailed
+            expect(ftms.logEvent).toHaveBeenCalledWith(expect.objectContaining({message:'fmts:write failed', opCode:0x05, reason:'not connected'}))
+        })
+
         test('a dedicated write timeout aborts the underlying write() call, and resolves to OperationFailed (0x04)',async ()=>{
             let capturedSignal: AbortSignal|undefined
             ftms.write = jest.fn().mockImplementation( (_uuid:string,_data:Buffer,options:any) => {
@@ -235,6 +244,44 @@ describe('BleFitnessMachineDevice',()=>{
             expect(result).toBe(true)
         })
 
+    })
+
+    describe('setIndoorBikeSimulation / setTargetResistanceLevel guards',()=>{
+        let ftms:any
+
+        beforeEach( ()=>{
+            ftms = new BleFitnessMachineDevice(null,{id:'test'})
+            ftms.logEvent = jest.fn()
+            ftms.isSubscribed = jest.fn().mockReturnValue(true)
+            ftms.requestControl = jest.fn().mockResolvedValue(true)
+            ftms.writeFtmsMessage = jest.fn().mockResolvedValue(0x01)
+        })
+
+        test('does not write if setSlope is not supported (even if setPower is)',async ()=>{
+            ftms._features = {fitnessMachine:0, targetSettings:0, setPower:true, setSlope:false, setResistance:true}
+            const res = await ftms.setIndoorBikeSimulation(0,2,0.004,0.5)
+            expect(res).toBe(true)
+            expect(ftms.writeFtmsMessage).not.toHaveBeenCalled()
+        })
+
+        test('writes if setSlope is supported (even if setPower is not)',async ()=>{
+            ftms._features = {fitnessMachine:0, targetSettings:0, setPower:false, setSlope:true, setResistance:false}
+            const res = await ftms.setIndoorBikeSimulation(0,2,0.004,0.5)
+            expect(res).toBe(true)
+            expect(ftms.writeFtmsMessage).toHaveBeenCalled()
+        })
+
+        test('writes if features are unknown',async ()=>{
+            await ftms.setIndoorBikeSimulation(0,2,0.004,0.5)
+            expect(ftms.writeFtmsMessage).toHaveBeenCalled()
+        })
+
+        test('logs a failed setTargetResistanceLevel',async ()=>{
+            ftms.writeFtmsMessage = jest.fn().mockResolvedValue(0x04)
+            const res = await ftms.setTargetResistanceLevel(42)
+            expect(res).toBe(false)
+            expect(ftms.logEvent).toHaveBeenCalledWith(expect.objectContaining({message:'setTargetResistanceLevel failed', resistanceLevel:42, result:'4'}))
+        })
     })
 
     describe('onDisconnect',()=>{})
@@ -402,6 +449,37 @@ describe('BleFitnessMachineDevice',()=>{
             const res = await ftms.getFitnessMachineFeatures()
             expect(res).toMatchObject({fitnessMachine:16387,targetSettings:24588,power:true,heartrate:false,cadence:true,setPower:true,setSlope:true})
 
+        })
+
+        test('recognises Heart Rate Service from discovered GATT UUIDs', async () => {
+            // Bluefin TOUR 5.0: FTMS bitmap does not advertise HR,
+            // but the peripheral exposes a separate 0x180D service.
+            const features = Buffer.from('8000000004000000', 'hex');
+            setupMock(ftms, features);
+
+            const peripheral = ftms.getPeripheral();
+            const previous = peripheral.getDiscoveredServices;
+            peripheral.getDiscoveredServices = vi.fn()
+                .mockReturnValue(['180D', '1826']);
+
+            try {
+                const result = await ftms.getFitnessMachineFeatures();
+
+                expect(result).toMatchObject({
+                    fitnessMachine: 128,
+                    targetSettings: 4,
+                    heartrate: true,
+                    cadence: false,
+                    power: false,
+                    setResistance: true
+                });
+            }
+            finally {
+                if (previous === undefined)
+                    delete peripheral.getDiscoveredServices;
+                else
+                    peripheral.getDiscoveredServices = previous;
+            }
         })
 
         test('no data',async ()=>{
