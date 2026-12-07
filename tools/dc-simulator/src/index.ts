@@ -64,7 +64,7 @@ const main = async ({configFile = './config/smarttrainer.json', useBle = false})
         if (iv)
             return
         iv = setInterval(() => {
-            console.log('sending update ...')
+            console.log('sending update ...', emulator.hideCadence ? '*** CADENCE OFF ***' : 'cadence on')
             if (paused)
                 emulator.pause()
             else if  (simulateGlitch) {
@@ -123,6 +123,12 @@ const main = async ({configFile = './config/smarttrainer.json', useBle = false})
             emulator.resume()
 
             console.log( '\rRESUMED')
+        }
+        else if (key === 'c')  {
+            emulator.hideCadence = !emulator.hideCadence
+            console.log('\rcadence reporting', emulator.hideCadence ? 'OFF' : 'ON')
+            // the terminal title stays visible while the output scrolls
+            process.stdout.write(`\x1b]0;CADENCE ${emulator.hideCadence ? 'OFF' : 'ON'}\x07`)
         }
         else if (key === '#')  {            
             randomPower = !randomPower

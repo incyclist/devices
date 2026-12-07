@@ -62,6 +62,7 @@ export class Emulator extends EventEmitter {
   public resistance = 0
   public speed = 0;
   public cadence = 0;
+  public hideCadence = false;   // the trainer reports cadence 0, while power and speed continue
   public heartrate = 0;
   public wheel_revolutions = 0;
   protected wheel_revolutions_frac = 0;
@@ -165,7 +166,7 @@ export class Emulator extends EventEmitter {
 
     if ('cadence' in DataUpdate) this.cadence = DataUpdate.cadence;
 
-    if (this.cadence>0)
+    if (this.cadence>0 && !this.hideCadence)
         this.updateCrankRevolutions(t)
 
     if ('power' in DataUpdate && this.mode!=='ERG') {
@@ -218,6 +219,8 @@ export class Emulator extends EventEmitter {
   }
 
   updateServices()  {
+    const cadence = this.hideCadence ? 0 : this.cadence
+
     this.csp?.cyclingPowerMeasurement.update({
         watts: this.power,
         heartrate:this.heartrate,
@@ -240,7 +243,7 @@ export class Emulator extends EventEmitter {
     this.ftms?.indoorBikeData.update({
         watts: this.power,
         resistance: this.resistance,
-        cadence: this.cadence,
+        cadence,
         heart_rate: this.heartrate
     })
 
@@ -248,10 +251,10 @@ export class Emulator extends EventEmitter {
         heart_rate: this.heartrate
     })
 
-    this.zwiftTrainer?.measurement.setRidingData(this.power, this.cadence, this.speed)
+    this.zwiftTrainer?.measurement.setRidingData(this.power, cadence, this.speed)
     this.tacx?.data.update({
         power: this.power,
-        cadence: this.cadence,
+        cadence,
         speed: this.speed
     })
 
