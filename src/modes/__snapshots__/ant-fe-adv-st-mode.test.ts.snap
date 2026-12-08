@@ -35,7 +35,7 @@ exports[`Adv SmartTrainer > statics 2`] = `
     "type": "Integer",
   },
   {
-    "default": "Disabled",
+    "default": "Incyclist",
     "description": "Enable virtual shifting",
     "key": "virtshift",
     "name": "Virtual Shifting",

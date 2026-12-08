@@ -120,7 +120,7 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
                     { key: 'SmartTrainer', display: 'SmartTrainer' }
                 ]            
 
-                virtshift = {key:'virtshift', name: 'Virtual Shifting', description: 'Enable virtual shifting', type: CyclingModeProperyType.SingleSelect, options, default: 'Mixed'}
+                virtshift = {key:'virtshift', name: 'Virtual Shifting', description: 'Enable virtual shifting', type: CyclingModeProperyType.SingleSelect, options, default: 'SmartTrainer'}
                 config.properties.push( virtshift )
             }
            
@@ -130,7 +130,7 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
                     { key: 'Incyclist', display:'Incyclist' },
                     { key: 'Mixed', display: 'Mixed' }
                 ] 
-                virtshift = {key:'virtshift', name: 'Virtual Shifting', description: 'Enable virtual shifting', type: CyclingModeProperyType.SingleSelect, options, default: 'Disabled'}
+                virtshift = {key:'virtshift', name: 'Virtual Shifting', description: 'Enable virtual shifting', type: CyclingModeProperyType.SingleSelect, options, default: 'Incyclist'}
                 config.properties.push( virtshift )
             }
             this.logger.logEvent({message:'gear settings config', config:config.properties })

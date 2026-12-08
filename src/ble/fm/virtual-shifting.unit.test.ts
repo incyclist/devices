@@ -88,26 +88,26 @@ describe('virtual shifting via the FC82 service', () => {
         }
         const optionKeys = (property:any) => property.options.map((o:any) => o.key ?? o)
 
-        test('FC82 offers the SmartTrainer option with the Mixed default', () => {
+        test('FC82 offers the SmartTrainer option as default', () => {
             useFeatureToggle().add('VirtualShiftingFC82')
             const property = getVirtshift(createAdapter(TACX_SERVICES, [SYNC_RX]))
 
             expect(optionKeys(property)).toContain('SmartTrainer')
-            expect(property.default).toBe('Mixed')
+            expect(property.default).toBe('SmartTrainer')
         })
 
         test('without the feature toggle the SmartTrainer option is not offered', () => {
             const property = getVirtshift(createAdapter(TACX_SERVICES, [SYNC_RX]))
 
             expect(optionKeys(property)).not.toContain('SmartTrainer')
-            expect(property.default).toBe('Disabled')
+            expect(property.default).toBe('Incyclist')
         })
 
         test('the Zwift Play service offers the same settings', () => {
             const property = getVirtshift(createAdapter([PLAY_SERVICE]))
 
             expect(optionKeys(property)).toContain('SmartTrainer')
-            expect(property.default).toBe('Mixed')
+            expect(property.default).toBe('SmartTrainer')
         })
     })
 
