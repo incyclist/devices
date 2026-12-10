@@ -2,6 +2,7 @@ import { EventLogger } from "gd-eventlog";
 import { LegacyProfile } from "../../../antv2/types.js";
 import { ClickKeyPadStatus, DeviceDataEnvelope, DeviceInformationContent, DeviceSettings, DeviceSettingsSubContent, HubCommand, HubRequest, HubRidingData, Idle, PhysicalParam, PlayButtonStatus, RideKeyPadStatus, SimulationParam, TrainerResponse } from "../../../proto/zwift_hub.js";
 import { TBleSensor } from "../../base/sensor.js";
+import { BinaryReader, WireType } from "@protobuf-ts/runtime";
 import { sleep } from "../../../utils/utils.js";
 import { BleProtocol, BleTwinSide, IBlePeripheral  } from "../../types.js";
 import { getSideFromDeviceInfo, getTypeFromDeviceInfo, isZwiftTwinModel } from "./twin.js";
@@ -44,6 +45,8 @@ type PendingMeasurement = {
 
 // button presses and heartbeat
 const MEASUREMENT_CHARACTERISTIC = '00000002-19ca-4651-86e5-fa29dcdd09d1'
+// Zwift Ride keypad message
+const RIDE_KEYPAD_TYPE = 0x23
 // replies to commands
 const RESPONSE_CHARACTERISTIC = '00000004-19ca-4651-86e5-fa29dcdd09d1'
 
@@ -99,6 +102,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
 
     protected pendingMeasurement: PendingMeasurement|undefined
     protected measurementReassemblyErrorLogged: boolean = false
+    protected isKeyPadErrorLogged: boolean = false
 
     static readonly RECONNECT_PAIR_ATTEMPTS = 3
     static readonly RECONNECT_PAIR_RETRY_DELAY = 1000 // ms
@@ -456,6 +460,10 @@ export class BleZwiftPlaySensor extends TBleSensor {
         let type: number
         let message: Buffer
 
+        // a keypad message is never the continuation of an incomplete message, it must not be glued onto it
+        if (data[0]===RIDE_KEYPAD_TYPE)
+            this.clearPendingMeasurement()
+
         try {
             // a message that couldn't be fully decoded from the previous notification is still
             // pending - this notification is treated as its continuation, not a new message
@@ -498,7 +506,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
         else if (type===0x03) {
             this.onRidingData(message)
         }
-        else if (type===0x23) {
+        else if (type===RIDE_KEYPAD_TYPE) {
             this.onRideKeyPadStatus(message)
         }
         else if (type===0x2A) {
@@ -708,66 +716,99 @@ export class BleZwiftPlaySensor extends TBleSensor {
 
     protected onRideKeyPadStatus(m:Buffer) {
         try {
-            const data = RideKeyPadStatus.fromBinary(m)
-            const buttonNames = new Map<number, string>([
-                [0x01,'left'],
-                [0x02,'up'],
-                [0x04,'right'],
-                [0x08,'down'],
+            const buttonMap = this.readButtonMap(m)
 
-                [0x10, 'a'],             
-                [0x20, 'b'],             
-                [0x40, 'y'],             
-                [0x80, 'z'],             
-
-                [0x0100, 'l-shift-up'],  
-                [0x0200, 'l-shift-down'],
-                [0x1000, 'r-shift-up'],  
-                [0x2000, 'r-shift-down'],
-
-                [0x0400, 'l-power-up'],
-                [0x4000, 'r-power-up'],
-                [0x0800, 'l-power'],
-                [0x8000, 'r-power'],      
-            ])
-
-            const buttonMap = data.buttonMap ?? 0
-            const currentPresses = new Set<number>()
-            const address = this.peripheral?.getInfo()?.address
-            const name = this.peripheral?.getInfo()?.name
-
-
-            // Check each button bit (0 = pressed, 1 = released)
-            buttonNames.forEach((name, bit) => {
-                const isPressed = (buttonMap & bit) === 0
-
-                if (isPressed) {
-                    currentPresses.add(bit)
-                    const prevState = this.rideKeyPadStates.get(bit)
-                    if (!prevState || !prevState.pressed) {
-                        this.rideKeyPadStates.set(bit, {pressed: true, timestamp: Date.now()})
-                    }
-                }
-            })
-
-            // Detect releases
-            this.rideKeyPadStates.forEach((state, bit) => {
-                if (!currentPresses.has(bit) && state.pressed) {
-                    const keyName = this.getKeyName(buttonNames.get(bit))
-                    const duration = Date.now() - state.timestamp
-                    this.logEvent({message:'key pressed',key: keyName, name,address, duration, deviceType:this.deviceType})
-                    this.emit('key-pressed', {key: keyName, duration, deviceType: this.deviceType})
-                    this.rideKeyPadStates.set(bit, {pressed: false, timestamp: Date.now()})
-                }
-            })
-
+            // without the button field there is no state to evaluate: reading it as 0 would press every button
+            if (buttonMap!==undefined)
+                this.updateRideKeyStates(buttonMap)
         }
         catch(err) {
-            if (err instanceof RangeError && (err as Error).message==='premature EOF')
+            this.logKeyPadError(m, (err as Error).message, (err as Error).stack)
+        }
+    }
+
+    // a message which got cut off is not completed by a later notification, but the button state is at its start
+    protected readButtonMap(m:Buffer):number|undefined {
+        try {
+            return RideKeyPadStatus.fromBinary(m).buttonMap
+        }
+        catch(err) {
+            if (!(err instanceof RangeError && err.message==='premature EOF'))
                 throw err
 
-            this.logEvent({message: 'Error', fn: 'onRideKeyPadStatus', error: (err as Error).message, stack: (err as Error).stack})
+            this.logKeyPadError(m, 'message truncated', err.stack)
+            return this.readLeadingButtonMap(m)
         }
+    }
+
+    // throws if even the button field is incomplete
+    protected readLeadingButtonMap(m:Buffer):number|undefined {
+        const reader = new BinaryReader(m)
+        const [fieldNo, wireType] = reader.tag()
+        return fieldNo===1 && wireType===WireType.Varint ? reader.uint32() : undefined
+    }
+
+    // logged once per connection, the controller reports its buttons several times a second
+    protected logKeyPadError(m:Buffer, error:string, stack?:string) {
+        if (this.isKeyPadErrorLogged)
+            return
+        this.isKeyPadErrorLogged = true
+
+        // Buffer.from(): on some platforms subarray() returns a plain Uint8Array, which cannot be printed as hex
+        this.logEvent({message: 'Error', fn: 'onRideKeyPadStatus', error, payload: Buffer.from(m).toString('hex'), stack})
+    }
+
+    protected updateRideKeyStates(buttonMap:number) {
+        const buttonNames = new Map<number, string>([
+            [0x01,'left'],
+            [0x02,'up'],
+            [0x04,'right'],
+            [0x08,'down'],
+
+            [0x10, 'a'],             
+            [0x20, 'b'],             
+            [0x40, 'y'],             
+            [0x80, 'z'],             
+
+            [0x0100, 'l-shift-up'],  
+            [0x0200, 'l-shift-down'],
+            [0x1000, 'r-shift-up'],  
+            [0x2000, 'r-shift-down'],
+
+            [0x0400, 'l-power-up'],
+            [0x4000, 'r-power-up'],
+            [0x0800, 'l-power'],
+            [0x8000, 'r-power'],      
+        ])
+
+        const currentPresses = new Set<number>()
+        const address = this.peripheral?.getInfo()?.address
+        const name = this.peripheral?.getInfo()?.name
+
+
+        // Check each button bit (0 = pressed, 1 = released)
+        buttonNames.forEach((name, bit) => {
+            const isPressed = (buttonMap & bit) === 0
+
+            if (isPressed) {
+                currentPresses.add(bit)
+                const prevState = this.rideKeyPadStates.get(bit)
+                if (!prevState || !prevState.pressed) {
+                    this.rideKeyPadStates.set(bit, {pressed: true, timestamp: Date.now()})
+                }
+            }
+        })
+
+        // Detect releases
+        this.rideKeyPadStates.forEach((state, bit) => {
+            if (!currentPresses.has(bit) && state.pressed) {
+                const keyName = this.getKeyName(buttonNames.get(bit))
+                const duration = Date.now() - state.timestamp
+                this.logEvent({message:'key pressed',key: keyName, name,address, duration, deviceType:this.deviceType})
+                this.emit('key-pressed', {key: keyName, duration, deviceType: this.deviceType})
+                this.rideKeyPadStates.set(bit, {pressed: false, timestamp: Date.now()})
+            }
+        })
     }
 
     protected onDeviceInformation(m:Buffer) {
@@ -1187,6 +1228,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
         this.rideKeyPadStates = new Map()
         this.isClickV2FallbackLogged = false
         this.isControllerInfoRequested = false
+        this.isKeyPadErrorLogged = false
         this.clearPendingMeasurement()
 
     }

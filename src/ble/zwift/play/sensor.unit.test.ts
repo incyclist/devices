@@ -559,6 +559,70 @@ describe('BleZwiftPlaySensor', () => {
         })
     })
 
+    describe('Zwift Ride - incomplete and invalid keypad messages', () => {
+        const released = 0xFFFFFFFF // bit set = button released
+        const analogButtons = [0,1,2,3].map( location => ({location, analogValue:0}))
+        // cut off after 20 bytes, as received with the default MTU
+        const keyPad = (buttonMap:number, size=20) =>
+            Buffer.concat([Buffer.from([0x23]), Buffer.from(RideKeyPadStatus.toBinary({buttonMap:buttonMap>>>0, analogButtons}))]).subarray(0,size)
+
+        let sensor:any
+        let keys:string[]
+        const errors = () => sensor.logEvent.mock.calls.map( (c:any[])=>c[0]).filter( (e:any)=>e.fn==='onRideKeyPadStatus')
+
+        beforeEach( () => {
+            const peripheral = { getManufacturerData: ()=>'4a0908', getInfo: ()=>({name:'Zwift Ride', address:'a'}) }
+            sensor = new BleZwiftPlaySensor(peripheral as any, { logger: MockLogger })
+            sensor.logEvent = jest.fn()
+            keys = []
+            sensor.on('key-pressed', (e:any) => keys.push(e.key))
+        })
+
+        test('the buttons of a cut off message are still reported', () => {
+            sensor.onMeasurement(keyPad(released & ~0x0100))
+            sensor.onMeasurement(keyPad(released))
+            sensor.onMeasurement(keyPad(released & ~0x1000))
+            sensor.onMeasurement(keyPad(released))
+
+            expect(keys).toEqual(['l-shift-up','r-shift-up'])
+        })
+
+        test('an error is logged once per connection, with the payload in hex', () => {
+            const message = keyPad(released)
+            sensor.onMeasurement(message)
+            sensor.onMeasurement(message)
+
+            expect(errors()).toHaveLength(1)
+            expect(errors()[0]).toMatchObject({error:'message truncated', payload:message.subarray(1).toString('hex')})
+
+            sensor.resetHubState()
+            sensor.onMeasurement(message)
+            expect(errors()).toHaveLength(2)
+        })
+
+        test('a message cut off within the button field is ignored', () => {
+            sensor.onMeasurement(keyPad(released, 4))
+
+            expect(keys).toEqual([])
+            expect(errors()).toHaveLength(1)
+        })
+
+        test('a message without button field does not press any button', () => {
+            sensor.onMeasurement(Buffer.from([0x23, 0x1a, 0x04, 0x08, 0x00, 0x10, 0x00]))
+            sensor.onMeasurement(keyPad(released))
+
+            expect(keys).toEqual([])
+        })
+
+        test('is not appended to an incomplete message of another type', () => {
+            sensor.onMeasurement(Buffer.from([0x2a, 0x08, 0x03, 0x12, 0x10]))
+            sensor.onMeasurement(keyPad(released & ~0x0100, 244))
+            sensor.onMeasurement(keyPad(released, 244))
+
+            expect(keys).toEqual(['l-shift-up'])
+        })
+    })
+
     describe('Zwift Click v2 without manufacturer data', () => {
         const createSensor = (name:string='Zwift Click', manufacturerData?:string) => {
             const peripheral = { getManufacturerData: ()=>manufacturerData, getInfo: ()=>({name, address:'a'}) }
