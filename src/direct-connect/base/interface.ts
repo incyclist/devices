@@ -536,7 +536,7 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
 
                 if (result!==lastResult) {
                     lastResult = result
-                    this.logEvent({message:'wifi device probe', device:settings.name, address, port, result, durationMs:Date.now()-t0, trigger})
+                    this.logEvent({message:'wifi device probe', device:settings.name, address, port:String(port), result, durationMs:Date.now()-t0, trigger})
                 }
 
                 if (result==='open' || result==='skipped') {
