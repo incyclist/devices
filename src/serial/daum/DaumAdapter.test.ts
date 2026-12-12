@@ -58,6 +58,21 @@ describe( 'DaumAdapter', ()=>{
     })
    
 
+    describe('sendUpdate',()=>{
+        test('logs the number of waiting requests as waitingRequests (the log field "waiting" is a boolean in other events)',async ()=>{
+            const a:any = new DaumAdapter( DEFAULT_SETTINGS,  {userWeight:80, bikeWeight:10});
+            a.logEvent = jest.fn()
+            a.processClientRequest = jest.fn().mockResolvedValue(undefined)
+            a.requests = [{},{}]
+
+            await a.sendUpdate({targetPower:100})
+
+            const event = a.logEvent.mock.calls[0][0]
+            expect(event).toMatchObject({message:'sendUpdate', waitingRequests:2})
+            expect(event).not.toHaveProperty('waiting')
+        })
+    })
+
     describe('sendInitCommands',()=>{
         let a: DaumAdapter<SerialDeviceSettings, DeviceProperties,DaumSerialComms>  
         beforeEach( ()=>{

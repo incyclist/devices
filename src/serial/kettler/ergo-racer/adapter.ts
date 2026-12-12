@@ -662,7 +662,7 @@ export default class KettlerRacerAdapter   extends SerialIncyclistDevice<DeviceP
         if( this.paused)
             return;
         
-        this.logEvent({message:'sendUpdate',request,waiting:this.requests.length});    
+        this.logEvent({message:'sendUpdate',request,waitingRequests:this.requests.length});    
         return await this.processClientRequest(request);
         
     } 
