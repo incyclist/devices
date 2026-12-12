@@ -204,6 +204,58 @@ describe('BleZwiftPlaySensor', () => {
         })
     })
 
+    describe('setGearRatio - what is sent to the trainer', () => {
+        let sensor: any
+        let sent: any[]
+
+        beforeEach(() => {
+            const peripheral = {
+                isConnected: jest.fn().mockReturnValue(true),
+                write: jest.fn().mockResolvedValue(Buffer.from([])),
+                onDisconnect: jest.fn(),
+                getInterface: jest.fn().mockReturnValue({ isLoggingPaused: jest.fn().mockReturnValue(false) }),
+            }
+            sensor = new BleZwiftPlaySensor(peripheral as any, { logger: MockLogger })
+            sensor.logger = { logEvent: jest.fn() }
+            sensor.isHubServiceActive = true
+            sensor.isHubPairConfirmed = true
+            sent = []
+            sensor.sendHubCommand = jest.fn().mockImplementation(async (c: any) => { sent.push(c) })
+            sensor.requestDataUpdate = jest.fn().mockResolvedValue(undefined)
+        })
+
+        test('weights are sent once, on their own, before the first gear ratio', async () => {
+            await sensor.setGearRatio(2.4)
+
+            expect(sent).toEqual([
+                { physical: { bikeWeightx100: 1000, riderWeightx100: 7500 } },
+                { physical: { gearRatioX10000: 24000 } },
+            ])
+        })
+
+        test('later gear changes carry the gear ratio only, even if the trainer reports other weights', async () => {
+            await sensor.setGearRatio(2.4)
+            sensor.prevHubSettings = { bikeWeightx100: 992, riderWeightx100: 0, gearRatiox10000: 24000 }
+            sent.length = 0
+
+            await sensor.setGearRatio(2.82)
+
+            expect(sent).toEqual([{ physical: { gearRatioX10000: 28200 } }])
+        })
+
+        test('weights are sent again after the hub state was reset', async () => {
+            await sensor.setGearRatio(2.4)
+            sensor.setInitialState()
+            sensor.isHubServiceActive = true
+            sensor.isHubPairConfirmed = true
+            sent.length = 0
+
+            await sensor.setGearRatio(2.4)
+
+            expect(sent[0]).toEqual({ physical: { bikeWeightx100: 1000, riderWeightx100: 7500 } })
+        })
+    })
+
     describe('reconnectSensor - re-pairing after the link was re-established', () => {
         let sensor: any
         let baseReconnect: any

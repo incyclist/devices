@@ -95,6 +95,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
     protected subscribePromise: Promise<boolean>
     protected prevHubSettings: DeviceSettingsSubContent|undefined
     protected prevcWax10000: number
+    protected hubWeightsSent = false
     protected prevRidingDataKey: string|undefined
     protected tsLastRidingDataLog: number|undefined
     protected hubNotApplied = false
@@ -366,23 +367,22 @@ export class BleZwiftPlaySensor extends TBleSensor {
                 return
             
             const gearRatioX10000 = Math.round(gearRatio*10000)
-            const bikeWeightx100 = 10*100        
-            const riderWeightx100 = 75*100
 
-            // only send was has changed
-            const physical:PhysicalParam = {}
-            if (bikeWeightx100!==this.prevHubSettings?.bikeWeightx100)
-                physical.bikeWeightx100 = bikeWeightx100
-            if (riderWeightx100!==this.prevHubSettings?.riderWeightx100)
-                physical.riderWeightx100 = riderWeightx100
-            if (gearRatioX10000!==this.prevHubSettings?.gearRatiox10000) {
-                physical.gearRatioX10000 = gearRatioX10000
+            // Weights are sent once per session and as a command of their own. Other apps (e.g. Rouvy) change the gear
+            // ratio on its own, and a Justo 2 after a firmware update has been seen to reject it when the weights
+            // are part of the same command. The weights the trainer reports back never match what was sent
+            // (rider weight is reported as 0), so they cannot be compared to find out if they were already sent.
+            if (!this.hubWeightsSent) {
+                const weights:PhysicalParam = { bikeWeightx100: 10*100, riderWeightx100: 75*100 }
+                this.hubWeightsSent = true
+                await this.sendHubCommand( {physical: weights})
             }
 
-            if (Object.keys(physical).length===0) {
+            if (gearRatioX10000===this.prevHubSettings?.gearRatiox10000) {
                 // no update
                 return
             }
+            const physical:PhysicalParam = { gearRatioX10000 }
 
             await this.sendHubCommand( {physical})
             if (physical.gearRatioX10000!==undefined)
@@ -1225,6 +1225,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
         this.isHubServiceActive = false
         delete this.initHubServicePromise
         delete this.prevHubSettings
+        this.hubWeightsSent = false
         this.rideKeyPadStates = new Map()
         this.isClickV2FallbackLogged = false
         this.isControllerInfoRequested = false
