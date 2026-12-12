@@ -602,8 +602,22 @@ export class BleZwiftPlaySensor extends TBleSensor {
         this.logEvent({message:'init hub service', paired:this.isHubPairConfirmed,subscribed:this.isHubServiceSubscribed })
 
 
+        // the link can drop at any time (e.g. while the owner reconnects): pairing or sending to a lost link would only fail
+        const linkLost = ():boolean => {
+            if (this.isConnected())
+                return false
+            this.logEvent({message:'could not init hub service', reason:'not connected'})
+            return true
+        }
+
         await subscribe()
+        if (linkLost())
+            return false
+
         await pair()
+        if (linkLost())
+            return false
+
         await subscribe() // if subscribe was not successfull before pairing, try again after pairing
 
 
@@ -710,7 +724,10 @@ export class BleZwiftPlaySensor extends TBleSensor {
             if (err instanceof RangeError && err.message==='premature EOF')
                 throw err
 
-            this.logEvent( {message:'Error', fn:'onRidingData', error:err.message, stack:err.stack})
+            let payload = 'unknown'
+            try { payload = m.toString('hex')} catch {}
+
+            this.logEvent( {message:'Error', fn:'onRidingData', error:err.message, stack:err.stack, payload})
         }
     }
 
