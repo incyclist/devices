@@ -133,7 +133,7 @@ export default class SmartTrainerCyclingMode extends PowerBasedCyclingModeBase i
                 virtshift = {key:'virtshift', name: 'Virtual Shifting', description: 'Enable virtual shifting', type: CyclingModeProperyType.SingleSelect, options, default: 'Incyclist'}
                 config.properties.push( virtshift )
             }
-            this.logger.logEvent({message:'gear settings config', config:config.properties })
+            this.logger.logEvent({message:'gear settings config', properties:config.properties.map(p=>p.key).join(','), virtshiftDefault:virtshift.default })
         
         }
 

@@ -30,6 +30,32 @@ describe('BLE-SmartTrainer',()=>{
         })
     })
 
+    describe('getConfig()',()=>{
+
+        const setup = (supportsVirtualShifting:boolean) => {
+            const cm:any = new SmartTrainerCyclingMode(adapter)
+            cm.adapter = { getName: ()=>'test', supportsVirtualShifting: ()=>supportsVirtualShifting }
+            cm.logger = { logEvent: jest.fn() }
+            // the property list is static: remove what earlier tests have added, so that it is prepared (and logged) again
+            cm.resetConfig()
+            cm.logger.logEvent.mockClear()
+            return cm
+        }
+
+        test.each([true,false])('logs the property keys and the virtshift default as plain strings (supportsVirtualShifting=%p)',(supports)=>{
+            const cm = setup(supports)
+            const config = cm.getConfig()
+            const virtshift = config.properties.find( p=>p.key==='virtshift')
+
+            const event = cm.logger.logEvent.mock.calls.map(c=>c[0]).find( e=>e.message==='gear settings config')
+            expect(event).toBeDefined()
+            expect(event.config).toBeUndefined()
+            expect(typeof event.properties).toBe('string')
+            expect(event.properties.split(',')).toEqual(expect.arrayContaining(['bikeType','virtshift']))
+            expect(event.virtshiftDefault).toBe(virtshift.default)
+        })
+    })
+
     describe('getVirtualShiftMode()',()=>{
 
         const setup = (virtshift:string, supportsVirtualShifting:boolean) => {
