@@ -422,6 +422,47 @@ describe('BleZwiftPlaySensor', () => {
         })
     })
 
+    describe('initHubService - link lost during the init', () => {
+        let sensor: any
+        let peripheral: any
+
+        beforeEach(() => {
+            peripheral = {
+                isConnected: jest.fn().mockReturnValue(true),
+                write: jest.fn().mockRejectedValue(new Error('not connected')),
+                subscribeSelected: jest.fn().mockResolvedValue(true),
+                onDisconnect: jest.fn(),
+                getInfo: jest.fn().mockReturnValue({ name: 'JUSTO 2', address: '1234' }),
+                getInterface: jest.fn().mockReturnValue({ isLoggingPaused: jest.fn().mockReturnValue(false) }),
+            }
+            const owner = { getPeripheral: () => peripheral, isReconnectBusy: jest.fn().mockReturnValue(false), getReconnectCount: jest.fn().mockReturnValue(0) }
+            sensor = new BleZwiftPlaySensor(owner as any, { logger: MockLogger, isTrainer: true })
+            sensor.logEvent = jest.fn()
+            sensor.subscribe = jest.fn().mockImplementation(async () => { peripheral.isConnected.mockReturnValue(false); return false })
+            sensor.pair = jest.fn()
+        })
+
+        test('does not pair when the link is lost after subscribing', async () => {
+            const res = await sensor.initHubService(false)
+
+            expect(res).toBe(false)
+            expect(sensor.pair).not.toHaveBeenCalled()
+            expect(peripheral.write).not.toHaveBeenCalled()
+            expect(sensor.logEvent).toHaveBeenCalledWith(expect.objectContaining({ message: 'could not init hub service', reason: 'not connected' }))
+        })
+    })
+
+    describe('onRidingData - undecodable message', () => {
+        test('the payload is logged', () => {
+            const sensor: any = new BleZwiftPlaySensor({} as any, { logger: MockLogger })
+            sensor.logEvent = jest.fn()
+
+            sensor.onRidingData(Buffer.from([0x7c, 0x01]))   // unknown field with end-group wire type: not a valid message
+
+            expect(sensor.logEvent).toHaveBeenCalledWith(expect.objectContaining({ message: 'Error', fn: 'onRidingData', payload: '7c01' }))
+        })
+    })
+
     describe('onRidingData - logging', () => {
         let sensor: any
         let logEvent: jest.Mock
