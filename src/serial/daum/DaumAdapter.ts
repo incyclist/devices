@@ -452,7 +452,7 @@ export default class DaumAdapter<S extends SerialDeviceSettings, P extends Devic
         if( this.paused || this.stopped)
             return;
         
-        this.logEvent({message:'sendUpdate', port:this.getPort(),request,waiting:this.requests.length});    
+        this.logEvent({message:'sendUpdate', port:this.getPort(),request,waitingRequests:this.requests.length});    
         return await this.processClientRequest(request);        
     } 
 
