@@ -136,12 +136,21 @@ describe('BleZwiftPlaySensor', () => {
             expect(logEvent).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'error' }))
         })
 
-        test('a write that fails without a stop having been requested still logs an error', async () => {
+        test('a write that fails because the link is gone logs a warning, not an error', async () => {
             peripheral.isConnected.mockReturnValue(false) // an unexpected disconnect, not a deliberate stop
 
             await sensor.setSimulationData({ inclineX100: 5 })
 
-            expect(logEvent).toHaveBeenCalledWith(expect.objectContaining({ message: 'error', fn: 'setSimulationData' }))
+            expect(logEvent).toHaveBeenCalledWith(expect.objectContaining({ message: 'warning', fn: 'setSimulationData' }))
+            expect(logEvent).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'error' }))
+        })
+
+        test('a write that fails for another reason still logs an error', async () => {
+            peripheral.write.mockRejectedValue(new Error('gatt stalled'))
+
+            await sensor.setSimulationData({ inclineX100: 5 })
+
+            expect(logEvent).toHaveBeenCalledWith(expect.objectContaining({ message: 'error', fn: 'setSimulationData', error: 'gatt stalled' }))
         })
 
         test('a write that fails while a reconnect from a known disconnect is already in flight logs a warning, not an error', async () => {
@@ -195,12 +204,21 @@ describe('BleZwiftPlaySensor', () => {
             expect(logEvent).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'error' }))
         })
 
-        test('a write that fails without a stop or reconnect in flight still logs an error', async () => {
+        test('a write that fails because the link is gone logs a warning, not an error', async () => {
             peripheral.isConnected.mockReturnValue(false)
 
             await sensor.setGearRatio(2.5)
 
-            expect(logEvent).toHaveBeenCalledWith(expect.objectContaining({ message: 'error', fn: 'setGearRatio' }))
+            expect(logEvent).toHaveBeenCalledWith(expect.objectContaining({ message: 'warning', fn: 'setGearRatio' }))
+            expect(logEvent).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'error' }))
+        })
+
+        test('a write that fails for another reason still logs an error', async () => {
+            peripheral.write.mockRejectedValue(new Error('gatt stalled'))
+
+            await sensor.setGearRatio(2.5)
+
+            expect(logEvent).toHaveBeenCalledWith(expect.objectContaining({ message: 'error', fn: 'setGearRatio', error: 'gatt stalled' }))
         })
     })
 
@@ -460,6 +478,28 @@ describe('BleZwiftPlaySensor', () => {
             sensor.onRidingData(Buffer.from([0x7c, 0x01]))   // unknown field with end-group wire type: not a valid message
 
             expect(sensor.logEvent).toHaveBeenCalledWith(expect.objectContaining({ message: 'Error', fn: 'onRidingData', payload: '7c01' }))
+        })
+    })
+
+    describe('onDeviceInformation - reply without payload', () => {
+        test('an empty settings reply is ignored: no error, known settings are kept', () => {
+            const sensor: any = new BleZwiftPlaySensor({} as any, { logger: MockLogger })
+            sensor.logEvent = jest.fn()
+            sensor.prevHubSettings = { inclineX100: 5 }
+
+            sensor.onDeviceInformation(Buffer.from([0x08, 0x80, 0x04]))   // message type 512, no payload
+
+            expect(sensor.logEvent).not.toHaveBeenCalled()
+            expect(sensor.prevHubSettings).toEqual({ inclineX100: 5 })
+        })
+
+        test('an undecodable message is logged with the function it belongs to', () => {
+            const sensor: any = new BleZwiftPlaySensor({} as any, { logger: MockLogger })
+            sensor.logEvent = jest.fn()
+
+            sensor.onDeviceInformation(Buffer.from([0x7c, 0x01]))
+
+            expect(sensor.logEvent).toHaveBeenCalledWith(expect.objectContaining({ message: 'Error', fn: 'onDeviceInformation', payload: '7c01' }))
         })
     })
 
