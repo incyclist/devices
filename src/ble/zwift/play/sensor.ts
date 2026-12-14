@@ -102,6 +102,8 @@ export class BleZwiftPlaySensor extends TBleSensor {
     protected hubChecks = newHubChecks()
 
     protected pendingMeasurement: PendingMeasurement|undefined
+    // only for diagnostics: was the message that is being decoded glued together from several notifications?
+    protected lastMeasurementReassembled: boolean = false
     protected measurementReassemblyErrorLogged: boolean = false
     protected isKeyPadErrorLogged: boolean = false
 
@@ -343,7 +345,10 @@ export class BleZwiftPlaySensor extends TBleSensor {
             // moment after stopSensor() tore this sensor down, or while a known disconnect is
             // already being handled by a reconnect in flight - neither is a new failure, so
             // both are logged at a lower noise level
-            const message = (this.stopRequested || this.isReconnectBusy()) ? 'warning' : 'error'
+            // a write on a link that is gone fails with 'not connected': the disconnect itself is logged where it is
+            // detected, this is only its consequence
+            const linkLost = err?.message==='not connected'
+            const message = (this.stopRequested || this.isReconnectBusy() || linkLost) ? 'warning' : 'error'
             this.logger.logEvent( {message,fn:'setSimulationData',data, error:err.message,stack:err.stack} );
         }
 
@@ -390,7 +395,10 @@ export class BleZwiftPlaySensor extends TBleSensor {
             await this.requestDataUpdate(512)
         }
         catch(err) {
-            const message = (this.stopRequested || this.isReconnectBusy()) ? 'warning' : 'error'
+            // a write on a link that is gone fails with 'not connected': the disconnect itself is logged where it is
+            // detected, this is only its consequence
+            const linkLost = err?.message==='not connected'
+            const message = (this.stopRequested || this.isReconnectBusy() || linkLost) ? 'warning' : 'error'
             this.logger.logEvent( {message,fn:'setGearRatio',gearRatio, error:err.message,stack:err.stack} );
 
         }
@@ -467,6 +475,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
         try {
             // a message that couldn't be fully decoded from the previous notification is still
             // pending - this notification is treated as its continuation, not a new message
+            this.lastMeasurementReassembled = this.pendingMeasurement!==undefined
             if (this.pendingMeasurement) {
                 type = this.pendingMeasurement.type
                 message = Buffer.concat([this.pendingMeasurement.buffer, data])
@@ -727,7 +736,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
             let payload = 'unknown'
             try { payload = m.toString('hex')} catch {}
 
-            this.logEvent( {message:'Error', fn:'onRidingData', error:err.message, stack:err.stack, payload})
+            this.logEvent( {message:'Error', fn:'onRidingData', error:err.message, stack:err.stack, payload, reassembled:this.lastMeasurementReassembled})
         }
     }
 
@@ -833,6 +842,11 @@ export class BleZwiftPlaySensor extends TBleSensor {
         try {
             const envelope: DeviceDataEnvelope = DeviceDataEnvelope.fromBinary(m)
             const {messageType,payload} = envelope
+
+            // e.g. an empty settings reply (message type only): nothing to decode, and the known settings must stay
+            if (payload===undefined)
+                return
+
             if (messageType<16) {
                 const deviceInfo = DeviceInformationContent.fromBinary(payload)
                 this.emit('hub-device-info', deviceInfo)
@@ -855,7 +869,7 @@ export class BleZwiftPlaySensor extends TBleSensor {
             let payload = 'unknown'
             try { payload = m.toString('hex')} catch {}
 
-            this.logEvent( {message:'Error', fn:'onRidingData', error:err.message, stack:err.stack, payload})
+            this.logEvent( {message:'Error', fn:'onDeviceInformation', error:err.message, stack:err.stack, payload, reassembled:this.lastMeasurementReassembled})
         }
     }
 
