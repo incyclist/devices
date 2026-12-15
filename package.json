@@ -2,7 +2,7 @@
     "name": "incyclist-devices",
     "version": "3.0.68",
     "scripts": {
-        "lint": "eslint . --ext .ts",
+        "lint": "eslint .",
         "build": "npm run build:esm && npm run build:cjs",
         "build:esm": "tsc -p tsconfig.esm.json",
         "build:cjs": "tsc -p tsconfig.cjs.json",
