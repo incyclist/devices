@@ -1,6 +1,6 @@
 {
     "name": "incyclist-devices",
-    "version": "3.0.68",
+    "version": "3.0.69",
     "scripts": {
         "lint": "eslint .",
         "build": "npm run build:esm && npm run build:cjs",
