@@ -595,10 +595,15 @@ export default class KettlerRacerAdapter   extends SerialIncyclistDevice<DeviceP
         catch (err:any) {
             this.requestBusy = false;
             if (err.message==='connection error') {
-                this.logEvent( {message:'send failed',reason:'not connected'})                
+                this.logEvent( {message:'send failed',reason:'not connected'})
                 return;
             }
-            this.logEvent( {message:'error',fn:'sendRequest()',error:err.message||err})            
+            if (err.message==='response timeout') {
+                // the trainer did not answer in time: this happens (e.g. trainer not ready or asleep) and is retried with the next update
+                this.logEvent( {message:'send failed',reason:'response timeout'})
+                return;
+            }
+            this.logEvent( {message:'error',fn:'sendRequest()',error:err.message||err})
             return;
         }
 

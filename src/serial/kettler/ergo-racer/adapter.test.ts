@@ -67,6 +67,32 @@ describe( 'ErgoRacerAdapter', () => {
     })
 
 
+    describe( 'sendRequest',()=>{
+
+        const setup = (error:Error) => {
+            const ad = new KettlerRacerAdapter( {interface:'serial',name:'test',port:'COM1', protocol:'Kettler Racer'}) as any
+            ad.setPower = jest.fn().mockRejectedValue(error)
+            ad.logEvent = jest.fn()
+            return ad
+        }
+
+        test('response timeout is logged as information, not as error',async ()=>{
+            const ad = setup(new Error('response timeout'))
+            await ad.sendRequest({targetPower:'99'})
+
+            expect(ad.logEvent).toHaveBeenCalledWith({message:'send failed',reason:'response timeout'})
+            expect(ad.logEvent).not.toHaveBeenCalledWith(expect.objectContaining({message:'error'}))
+            expect(ad.requestBusy).toBe(false)
+        })
+
+        test('other failures are still logged as error',async ()=>{
+            const ad = setup(new Error('something else'))
+            await ad.sendRequest({targetPower:'99'})
+
+            expect(ad.logEvent).toHaveBeenCalledWith({message:'error',fn:'sendRequest()',error:'something else'})
+        })
+    })
+
     describe('integration tests',()=>{
 
         let ad;
