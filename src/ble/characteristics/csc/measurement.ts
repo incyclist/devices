@@ -10,6 +10,11 @@ export type CyclingCadenceAndSpeed = {
     raw?:string
 }
 
+export type WheelDataState = 'unknown' | 'present' | 'absent'
+
+// number of measurements without wheel data after which we assume that the sensor does not measure the wheel
+const MIN_MEASUREMENTS_WITHOUT_WHEEL = 5
+
 export class CscMeasurement implements CharacteristicParser<CyclingCadenceAndSpeed> {
 
     // seedOnFirstSample=true matches this class's own prior behavior exactly - see
@@ -17,6 +22,12 @@ export class CscMeasurement implements CharacteristicParser<CyclingCadenceAndSpe
     protected crankCadence = new CrankCadenceCalculator(true)
     protected prevWheelData: CrankData = undefined
     protected currentWheelData: CrankData = undefined
+
+    // what the sensor really sends, which can differ from what it announces in the CSC Feature
+    // (e.g. a cadence sensor that announces wheel revolution support). It is a property of the hardware
+    // and therefore not cleared by reset()
+    protected cntMeasurements = 0
+    protected wheelSeen = false
 
     protected timeOffset: number = 0
     protected cw: number = DEFAULT_WHEEL_CIRCUMFERENCE
@@ -40,6 +51,9 @@ export class CscMeasurement implements CharacteristicParser<CyclingCadenceAndSpe
 
 
         const flags = data.readUInt8(offset); offset++;
+        this.cntMeasurements++
+        if (flags & 0x01)
+            this.wheelSeen = true
         if (flags & 0x01) {  // wheel revolutions
             const wheelData = { 
                 revolutions: data.readUInt32LE(offset),
@@ -104,6 +118,15 @@ export class CscMeasurement implements CharacteristicParser<CyclingCadenceAndSpe
             this.prevWheelData.cntUpdateMissing = cntUpdateMissing+1;
 
         return {speed, time:this.timeOffset+c.time }
+    }
+
+    /**
+     * Tells if the sensor sends wheel revolution data, based on the measurements received so far
+     */
+    getWheelDataState():WheelDataState {
+        if (this.wheelSeen)
+            return 'present'
+        return this.cntMeasurements>=MIN_MEASUREMENTS_WITHOUT_WHEEL ? 'absent' : 'unknown'
     }
 
     reset() {

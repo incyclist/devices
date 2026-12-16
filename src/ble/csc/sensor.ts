@@ -5,7 +5,7 @@ import { LegacyProfile } from '../../antv2/types.js';
 import { BleProtocol } from '../types.js';
 import { TBleSensor } from '../base/sensor.js';
 import { CharacteristicParser } from '../characteristics/types.js';
-import { CscMeasurement, CyclingCadenceAndSpeed } from '../characteristics/csc/measurement.js';
+import { CscMeasurement, CyclingCadenceAndSpeed, WheelDataState } from '../characteristics/csc/measurement.js';
 import { BleCSCFeatures, CscFeatures } from '../characteristics/csc/features.js';
 import { ISpeedSensor } from '../../types/sensor.js';
 
@@ -118,6 +118,10 @@ export class BleCyclingSpeedCadenceDevice extends TBleSensor implements ISpeedSe
         // a fresh start (as the parser already does for the very first notification it ever sees),
         // instead of being diffed against stale state and producing a bogus (e.g. negative) reading.
         this.measurement.reset()
+    }
+
+    getWheelDataState():WheelDataState {
+        return this.measurement.getWheelDataState()
     }
 
     async setWheelCircumference(wheelCircumference: number): Promise<void> {        

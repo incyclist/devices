@@ -52,4 +52,36 @@ describe('BleCscMeasurement',()=>{
         expect(res.speed===undefined || res.speed>=0).toBe(true)
     })
 
+    describe('wheel data state',()=>{
+        test('unknown until enough measurements have been received',()=>{
+            const parser = new CscMeasurement()
+            expect(parser.getWheelDataState()).toBe('unknown')
+            for (let i=0;i<4;i++)
+                parser.parse( M('02f70050c1'))
+            expect(parser.getWheelDataState()).toBe('unknown')
+        })
+
+        test('absent if only crank data is sent',()=>{
+            const parser = new CscMeasurement()
+            for (let i=0;i<5;i++)
+                parser.parse( M('02f70050c1'))
+            expect(parser.getWheelDataState()).toBe('absent')
+        })
+
+        test('present as soon as wheel data is sent',()=>{
+            const parser = new CscMeasurement()
+            for (let i=0;i<5;i++)
+                parser.parse( M('02f70050c1'))
+            parser.parse( M('03d9000000770c01000098'))
+            expect(parser.getWheelDataState()).toBe('present')
+        })
+
+        test('is kept when the parser is reset',()=>{
+            const parser = new CscMeasurement()
+            for (let i=0;i<5;i++)
+                parser.parse( M('02f70050c1'))
+            parser.reset()
+            expect(parser.getWheelDataState()).toBe('absent')
+        })
+    })
 })

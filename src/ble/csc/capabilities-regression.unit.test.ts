@@ -79,4 +79,50 @@ describe('CSC capabilities', () => {
         expect(adapter.getCapabilities()).toEqual([Speed, Cadence])
         expect(adapter.emit).toHaveBeenCalledTimes(3)
     })
+    describe('wheel data state',()=>{
+        test('a sensor that announces wheel support but only sends crank data loses the speed capability',async () => {
+            const { adapter, sensor } = setup()
+            sensor.read.mockResolvedValue(Buffer.from([0x07, 0x00]))
+            await adapter.checkCapabilities()
+            expect(adapter.getCapabilities()).toEqual([Speed, Cadence])
+
+            sensor.getWheelDataState = jest.fn().mockReturnValue('unknown')
+            adapter.verifyWheelData()
+            expect(adapter.getCapabilities()).toEqual([Speed, Cadence])
+
+            sensor.getWheelDataState = jest.fn().mockReturnValue('absent')
+            adapter.verifyWheelData()
+            expect(adapter.getCapabilities()).toEqual([Cadence])
+            expect(adapter.emit).toHaveBeenLastCalledWith('device-info', expect.anything(), {capabilities:[Cadence]})
+        })
+
+        test('the speed capability is not restored by the next feature check while wheel data is missing',async () => {
+            const { adapter, sensor } = setup()
+            sensor.read.mockResolvedValue(Buffer.from([0x07, 0x00]))
+            sensor.getWheelDataState = jest.fn().mockReturnValue('absent')
+            await adapter.checkCapabilities()
+            expect(adapter.getCapabilities()).toEqual([Cadence])
+        })
+
+        test('the speed capability is restored when wheel data shows up',async () => {
+            const { adapter, sensor } = setup()
+            sensor.read.mockResolvedValue(Buffer.from([0x07, 0x00]))
+            sensor.getWheelDataState = jest.fn().mockReturnValue('absent')
+            await adapter.checkCapabilities()
+
+            sensor.getWheelDataState = jest.fn().mockReturnValue('present')
+            adapter.verifyWheelData()
+            expect(adapter.getCapabilities()).toEqual([Speed, Cadence])
+        })
+
+        test('a sensor that does not announce wheel support never gets the speed capability',async () => {
+            const { adapter, sensor } = setup()
+            sensor.read.mockResolvedValue(Buffer.from([0x02, 0x00]))
+            await adapter.checkCapabilities()
+
+            sensor.getWheelDataState = jest.fn().mockReturnValue('present')
+            adapter.verifyWheelData()
+            expect(adapter.getCapabilities()).toEqual([Cadence])
+        })
+    })
 })
