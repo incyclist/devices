@@ -1,0 +1,29 @@
+{
+    "addresses":["192.168.1.1"],
+    "subtypes":[],
+    "name":"CAD70",
+    "fqdn":"CAD70._wahoo-fitness-tnp._tcp.local",
+    "host":"CAD70.local",
+    "referer":{
+      "address":"192.168.1.1",
+      "family":"IPv4",
+      "port":5353,
+      "size":433},
+    "port":36866,
+    "type":"wahoo-fitness-tnp",
+    "protocol":"tcp",
+    "disableIPv6":true,
+    "txt":{
+      "ble-service-uuids":"0x1816",
+      "mac-address":"AC-DA-3B-1C-F9-EC",
+      "serial-number":"334300238"
+    },
+    "csc":{
+      "features":{
+        "wheel_revolution_supported":true,
+        "crank_revolution_supported":true,
+        "multiple_locations_supported":true
+      },
+      "measurement":"crank"
+    }
+}

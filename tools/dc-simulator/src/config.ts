@@ -76,6 +76,13 @@ export const parseConfig = async (file:string) => {
         delete target.zwift
     }
 
+    // optional CSC behaviour: { "features": { "wheel_revolution_supported": bool, "crank_revolution_supported": bool, "multiple_locations_supported": bool },
+    //                           "measurement": "both" | "wheel" | "crank" }
+    if (target.csc) {
+        props.csc = target.csc
+        delete target.csc
+    }
+
     // optional list of the services in the BLE advertisement, default: the Direct Connect list
     const advertised:string[] = target.advertised ?? uuids
     delete target.advertised
