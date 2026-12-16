@@ -9,7 +9,7 @@ import { FitnessMachineService } from './services/ftms.js';
 import { FtmsFeatures } from './characteristics/fitness-machine-feature-characteristic.js';
 import { HeartRateService } from './services/hrs.js';
 import { ZwiftPlayService } from './services/zwift-play.js';
-import { CyclingSpeedCadenceService } from './services/csc.js';
+import { CscOptions, CyclingSpeedCadenceService } from './services/csc.js';
 import { addStaticServices } from './services/static.js';
 import { StaticServiceConfig } from './types.js';
 import { TrainerModel, TrainerModelConfig } from './trainer-model.js';
@@ -29,6 +29,7 @@ export interface EmulatorOptions {
   services?: StaticServiceConfig[]  // additional services/characteristics without any behaviour
   trainer?: TrainerModelConfig  // trainer with virtual shifting: enables the FC82 and Tacx FE-C services
   zwift?: ZwiftTrainerOptions   // behaviour of the Zwift protocol (FC82)
+  csc?: CscOptions              // CSC feature flags and which data the measurements contain
 }
 
 interface DataUpdate  {
@@ -75,7 +76,7 @@ export class Emulator extends EventEmitter {
   constructor(options: EmulatorOptions={}) {
     super();
 
-    const {frequency=DEFAULT_FREQUENCY, uuids=[],power,ftms,services=[],trainer,zwift} = options??{}
+    const {frequency=DEFAULT_FREQUENCY, uuids=[],power,ftms,services=[],trainer,zwift,csc} = options??{}
     
     this.frequency = frequency
     this.targetPower = power
@@ -83,7 +84,7 @@ export class Emulator extends EventEmitter {
 
     this.hrs = uuids.includes('180D') ? new HeartRateService() : null;
     this.csp = uuids.includes('1818') ? new CyclingPowerService() : null;
-    this.csc = uuids.includes('1816') ? new CyclingSpeedCadenceService() : null;
+    this.csc = uuids.includes('1816') ? new CyclingSpeedCadenceService(csc) : null;
     this.ftms = uuids.includes('1826') ? new FitnessMachineService(ftms) : null;
     this.play = uuids.includes('00000001-19CA-4651-86E5-FA29DCDD09D1') ? new ZwiftPlayService() : null
 
@@ -231,12 +232,17 @@ export class Emulator extends EventEmitter {
     if (this.csc) {
         const wheel_revolutions= this.wheel_revolutions % 4294967296 // uint32
         const wheel_event_time = Math.round(this.wheel_event_time) % 65536 // uint16
-        this.csc.cscMeasurement.update({
-            wheel_revolutions,
-            wheel_event_time
-            
-        })
-        console.log( new Date().toISOString(),'CSC ',{wheel_revolutions,wheel_event_time})
+        const crank_revolutions = this.rev_count % 65536 // uint16
+        const crank_event_time = Math.round(this.crank_event_time) % 65536 // uint16
+
+        // a sensor only sends the data it measures, even if it announces more in the CSC Feature
+        const mode = this.csc.measurementMode
+        const measurement = {
+            ...(mode !== 'crank' ? {wheel_revolutions, wheel_event_time} : {}),
+            ...(mode !== 'wheel' ? {crank_revolutions, crank_event_time} : {})
+        }
+        this.csc.cscMeasurement.update(measurement)
+        console.log( new Date().toISOString(),'CSC ',measurement)
     }
 
 

@@ -1,7 +1,7 @@
 import { Characteristic } from './characteristic.js';
 import { TValue } from '../types.js';
 
-interface TCscFeature extends TValue {
+export interface TCscFeature extends TValue {
   wheel_revolution_supported?: boolean;
   crank_revolution_supported?: boolean;
   multiple_locations_supported?: boolean;
