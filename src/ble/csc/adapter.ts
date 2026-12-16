@@ -28,6 +28,9 @@ export class BleCSCAdapter extends BleAdapter<CSCData,BleCyclingSpeedCadenceDevi
         this.capabilities = [...BleCSCAdapter.CAPABILITIES]
     }
 
+    // the sensor announces that it measures the wheel (CSC Feature)
+    protected wheelAnnounced = false
+
     protected async checkCapabilities():Promise<void> {
         const before = this.capabilities.join(',')
 
@@ -41,8 +44,11 @@ export class BleCSCAdapter extends BleAdapter<CSCData,BleCyclingSpeedCadenceDevi
 
         const features = await sensor.getFeatures()
         if (features && (features.wheelRevolutionData !== undefined || features.crankRevolutionData !== undefined)) {
+            this.wheelAnnounced = !!features.wheelRevolutionData
+            // some sensors announce wheel support, but only send crank data
+            const wheelMissing = sensor.getWheelDataState() === 'absent'
             const supported = BleCSCAdapter.CAPABILITIES.filter(c =>
-                (c !== IncyclistCapability.Speed || features.wheelRevolutionData) &&
+                (c !== IncyclistCapability.Speed || (features.wheelRevolutionData && !wheelMissing)) &&
                 (c !== IncyclistCapability.Cadence || features.crankRevolutionData)
             )
             const heartrate = this.capabilities.filter(c => c === IncyclistCapability.HeartRate)
@@ -53,6 +59,32 @@ export class BleCSCAdapter extends BleAdapter<CSCData,BleCyclingSpeedCadenceDevi
             this.emitCapabilitiesChanged()
     }
 
+
+    onDeviceData(deviceData:CSCData) {
+        super.onDeviceData(deviceData)
+        this.verifyWheelData()
+    }
+
+    /**
+     * The CSC Feature only tells what a sensor could do, the measurements tell what it does:
+     * speed is only offered if the sensor really sends wheel data
+     */
+    protected verifyWheelData():void {
+        if (!this.wheelAnnounced)
+            return
+
+        const state = this.getSensor()?.getWheelDataState()
+        const hasSpeed = this.capabilities.includes(IncyclistCapability.Speed)
+
+        if (state === 'absent' && hasSpeed) {
+            this.capabilities = this.capabilities.filter(c => c !== IncyclistCapability.Speed)
+            this.emitCapabilitiesChanged()
+        }
+        else if (state === 'present' && !hasSpeed) {
+            this.capabilities = [IncyclistCapability.Speed, ...this.capabilities]
+            this.emitCapabilitiesChanged()
+        }
+    }
 
     isSame(device:IAdapter):boolean {
         if (!(device instanceof BleCSCAdapter))
