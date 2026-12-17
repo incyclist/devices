@@ -20,6 +20,7 @@ const DC_PROBE_TIMEOUT = 2000             // max time to wait for a TCP probe
 const DC_REPROBE_INTERVAL = 5000          // pause between probes while waiting for a device
 const DC_WAIT_LIFETIME = 5*60*1000        // stop re-probing a device after 5min
 const OBC_TYPE = 'openbikecontrol'
+const DEFAULT_PAUSE_REASON = 'app-background'
 
 
 interface Announcement {
@@ -67,6 +68,7 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
      * must stay suspended across a reconnect until it is resumed.
      */
     protected backgroundPaused: boolean = false;
+    protected pauseReasons: Set<string> = new Set()
     
 
     static getInstance(props:InterfaceProps={}): DirectConnectInterface {
@@ -308,16 +310,27 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
         } )
     }
 
-    async pauseBackgroundActivity():Promise<void> {
-        if (this.backgroundPaused)
+    /**
+     * Suspends the mDNS discovery. Every caller pauses with its own reason (the app in the background, a ride,
+     * a local-link search, ...); discovery only comes back once all of them have resumed, so independent
+     * callers do not undo each other.
+     */
+    async pauseBackgroundActivity(reason:string=DEFAULT_PAUSE_REASON):Promise<void> {
+        if (this.pauseReasons.has(reason))
             return
+
+        this.pauseReasons.add(reason)
+        if (this.backgroundPaused) {
+            this.logEvent({message:'pausing background activity skipped (already paused)', reason, reasons:Array.from(this.pauseReasons).join(',')})
+            return
+        }
 
         // Set first: some bindings' disconnect() can throw (e.g. desktop's, which tears down a
         // UDP multicast socket) and the desired state should hold regardless - the worst case of
         // treating a failed release as 'paused' is that discovery stays suspended a bit longer
         // than intended, which is far preferable to it silently continuing unnoticed.
         this.backgroundPaused = true
-        this.logEvent({message:'pausing background activity'})
+        this.logEvent({message:'pausing background activity', reason})
         this.cancelWaits()
 
         try {
@@ -331,12 +344,19 @@ export default class DirectConnectInterface   extends EventEmitter implements IB
         }
     }
 
-    async resumeBackgroundActivity():Promise<void> {
+    async resumeBackgroundActivity(reason:string=DEFAULT_PAUSE_REASON):Promise<void> {
+        if (!this.pauseReasons.delete(reason))
+            return
+
+        if (this.pauseReasons.size>0) {
+            this.logEvent({message:'resuming background activity skipped', reason, reasons:Array.from(this.pauseReasons).join(',')})
+            return
+        }
         if (!this.backgroundPaused)
             return
 
         this.backgroundPaused = false
-        this.logEvent({message:'resuming background activity'})
+        this.logEvent({message:'resuming background activity', reason})
 
         // If not connected, discovery is started by connect() once the interface comes back.
         if (!this.isConnected())

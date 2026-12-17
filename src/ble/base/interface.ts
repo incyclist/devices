@@ -470,7 +470,9 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
 
         // If the interface is not connected right now this is a no-op - the scan will be started
         // by onConnected() once it reconnects, as the guard in startPeripheralScan() now passes.
-        await this.startPeripheralScan()
+        // Not awaited: it only returns when the scan loop ends, which would keep every caller of
+        // resumeBackgroundActivity waiting for as long as the app scans (the loop restarts itself the same way).
+        this.startPeripheralScan().catch( err=> this.logError(err,'resumeBackgroundActivity'))
     }
 
     pauseLogging() {

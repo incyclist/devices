@@ -900,6 +900,27 @@ describe('BleInterface', () => {
             expect(i.startPeripheralScan).toHaveBeenCalledTimes(1)
         })
 
+        test('resuming does not wait for the discovery loop, which only ends when the scan is stopped', async () => {
+            i.startPeripheralScan = jest.fn().mockReturnValue(new Promise(() => undefined))
+            await i.pauseBackgroundActivity('ride')
+
+            await i.resumeBackgroundActivity('ride')
+
+            expect(i.startPeripheralScan).toHaveBeenCalledTimes(1)
+            expect(i.backgroundPaused).toBe(false)
+        })
+
+        test('a failing scan start after the resume is logged and does not reject the resume', async () => {
+            i.logError = jest.fn()
+            i.startPeripheralScan = jest.fn().mockRejectedValue(new Error('boom'))
+            await i.pauseBackgroundActivity('ride')
+
+            await expect(i.resumeBackgroundActivity('ride')).resolves.toBeUndefined()
+            await Promise.resolve()
+
+            expect(i.logError).toHaveBeenCalledWith(expect.any(Error), 'resumeBackgroundActivity')
+        })
+
         test('without a reason the pause is attributed to the app going to the background', async () => {
             await i.pauseBackgroundActivity()
             await i.pauseBackgroundActivity('ride')
