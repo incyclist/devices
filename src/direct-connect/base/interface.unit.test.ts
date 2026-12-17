@@ -531,4 +531,80 @@ describe('DirectConnectInterface', () => {
             expect(dc.getAll()).toHaveLength(0)
         })
     })
+
+    describe('background activity (pause reasons)', () => {
+        let i:any
+
+        beforeEach(() => {
+            jest.clearAllMocks()
+            DirectConnectInterface.prototype.autoConnect = jest.fn()
+            i = new DirectConnectInterface({binding:mock})
+            i.isConnected = jest.fn().mockReturnValue(true)
+            i.startServiceDiscovery = jest.fn()
+            i.logEvent = jest.fn()
+        })
+        afterEach(() => { i?.removeAllListeners() })
+
+        test('pause and resume with the default reason behave as before', async () => {
+            await i.pauseBackgroundActivity()
+            expect(mdns.disconnect).toHaveBeenCalledTimes(1)
+            expect(i.backgroundPaused).toBe(true)
+
+            await i.resumeBackgroundActivity()
+            expect(i.backgroundPaused).toBe(false)
+            expect(mdns.connect).toHaveBeenCalledTimes(1)
+            expect(i.startServiceDiscovery).toHaveBeenCalledTimes(1)
+        })
+
+        test('discovery stays paused until every reason has been released (ride during a local-link search)', async () => {
+            await i.pauseBackgroundActivity('local-link')
+            await i.pauseBackgroundActivity('ride')
+            expect(mdns.disconnect).toHaveBeenCalledTimes(1)
+
+            await i.resumeBackgroundActivity('local-link')
+            expect(i.backgroundPaused).toBe(true)
+            expect(mdns.connect).not.toHaveBeenCalled()
+
+            await i.resumeBackgroundActivity('ride')
+            expect(i.backgroundPaused).toBe(false)
+            expect(mdns.connect).toHaveBeenCalledTimes(1)
+            expect(i.startServiceDiscovery).toHaveBeenCalledTimes(1)
+        })
+
+        test('the app going to the background during a search is not lost when the search ends', async () => {
+            await i.pauseBackgroundActivity('local-link')
+            await i.pauseBackgroundActivity()
+            await i.resumeBackgroundActivity('local-link')
+
+            expect(i.backgroundPaused).toBe(true)
+            expect(mdns.connect).not.toHaveBeenCalled()
+
+            await i.resumeBackgroundActivity()
+            expect(i.backgroundPaused).toBe(false)
+        })
+
+        test('pausing twice for the same reason, or resuming a reason that is not set, does nothing', async () => {
+            await i.resumeBackgroundActivity('ride')
+            expect(mdns.connect).not.toHaveBeenCalled()
+
+            await i.pauseBackgroundActivity('ride')
+            await i.pauseBackgroundActivity('ride')
+            expect(mdns.disconnect).toHaveBeenCalledTimes(1)
+
+            await i.resumeBackgroundActivity('other')
+            expect(i.backgroundPaused).toBe(true)
+
+            await i.resumeBackgroundActivity('ride')
+            expect(i.backgroundPaused).toBe(false)
+        })
+
+        test('resuming while not connected only releases the pause (discovery starts with connect())', async () => {
+            i.isConnected = jest.fn().mockReturnValue(false)
+            await i.pauseBackgroundActivity('ride')
+            await i.resumeBackgroundActivity('ride')
+
+            expect(i.backgroundPaused).toBe(false)
+            expect(mdns.connect).not.toHaveBeenCalled()
+        })
+    })
 })
