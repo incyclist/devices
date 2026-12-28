@@ -3,7 +3,6 @@ import BleFmAdapter from './adapter'
 import BleTacxAdapter from '../tacx/adapter'
 import SmartTrainerCyclingMode from '../../modes/antble-smarttrainer'
 import { BleInterface } from '../base/interface'
-import { useFeatureToggle } from '../../features'
 
 const PLAY_SERVICE = '00000001-19ca-4651-86e5-fa29dcdd09d1'
 const SYNC_RX = '00000003-19ca-4651-86e5-fa29dcdd09d1'
@@ -25,54 +24,38 @@ const createAdapter = (services:string[], characteristics:string[] = [], Adapter
 describe('virtual shifting via the FC82 service', () => {
 
     afterEach(() => {
-        useFeatureToggle().remove('VirtualShiftingFC82')
         vi.restoreAllMocks()
     })
 
     describe('supportsVirtualShifting', () => {
 
-        test('FC82 is ignored without the feature toggle', () => {
-            const adapter = createAdapter(TACX_SERVICES, [SYNC_RX])
-
-            expect(adapter.supportsVirtualShifting()).toBe(false)
-        })
-
         test('FC82 with the command characteristic is supported', () => {
-            useFeatureToggle().add('VirtualShiftingFC82')
             const adapter = createAdapter(TACX_SERVICES, [SYNC_RX])
 
             expect(adapter.supportsVirtualShifting()).toBe(true)
         })
 
         test('FC82 is trusted while no characteristics are known', () => {
-            useFeatureToggle().add('VirtualShiftingFC82')
-
             expect(createAdapter(TACX_SERVICES).supportsVirtualShifting()).toBe(true)
         })
 
         test('FC82 without the command characteristic is not supported', () => {
-            useFeatureToggle().add('VirtualShiftingFC82')
             const adapter = createAdapter(TACX_SERVICES, ['2a63'])
 
             expect(adapter.supportsVirtualShifting()).toBe(false)
         })
 
         test('the command characteristic without a Zwift service is not supported', () => {
-            useFeatureToggle().add('VirtualShiftingFC82')
-
             expect(createAdapter(['1818'], [SYNC_RX]).supportsVirtualShifting()).toBe(false)
         })
 
         test('also applies to FTMS trainers', () => {
-            useFeatureToggle().add('VirtualShiftingFC82')
             const adapter = createAdapter(['1826', 'fc82'], [SYNC_RX], BleFmAdapter)
 
             expect(adapter.supportsVirtualShifting()).toBe(true)
         })
 
-        test.each([false, true])('the Zwift Play service is supported independent of the toggle (toggle: %s)', (enabled) => {
-            if (enabled)
-                useFeatureToggle().add('VirtualShiftingFC82')
+        test('the Zwift Play service is supported', () => {
             const adapter = createAdapter([PLAY_SERVICE])
 
             expect(adapter.supportsVirtualShifting()).toBe(true)
@@ -89,17 +72,9 @@ describe('virtual shifting via the FC82 service', () => {
         const optionKeys = (property:any) => property.options.map((o:any) => o.key ?? o)
 
         test('FC82 offers the SmartTrainer option, but is disabled by default', () => {
-            useFeatureToggle().add('VirtualShiftingFC82')
             const property = getVirtshift(createAdapter(TACX_SERVICES, [SYNC_RX]))
 
             expect(optionKeys(property)).toContain('SmartTrainer')
-            expect(property.default).toBe('Disabled')
-        })
-
-        test('without the feature toggle the SmartTrainer option is not offered', () => {
-            const property = getVirtshift(createAdapter(TACX_SERVICES, [SYNC_RX]))
-
-            expect(optionKeys(property)).not.toContain('SmartTrainer')
             expect(property.default).toBe('Disabled')
         })
 
@@ -114,7 +89,6 @@ describe('virtual shifting via the FC82 service', () => {
     describe('trainer does not apply the hub commands', () => {
 
         test('virtual shifting is not supported any more and a saved SmartTrainer choice falls back to app only', () => {
-            useFeatureToggle().add('VirtualShiftingFC82')
             const adapter = createAdapter(TACX_SERVICES, [SYNC_RX])
             const mode:any = new SmartTrainerCyclingMode(adapter)
             mode.getSetting = vi.fn().mockReturnValue('SmartTrainer')
@@ -135,12 +109,7 @@ describe('virtual shifting via the FC82 service', () => {
             return { services: iface.getServicesToAnnounce(), expected: iface.expectedServices }
         }
 
-        test('FC82 is not announced without the feature toggle', () => {
-            expect(announced().services).toEqual(['0x1818'])
-        })
-
-        test('FC82 is announced with the feature toggle, without changing the expected services', () => {
-            useFeatureToggle().add('VirtualShiftingFC82')
+        test('FC82 is announced without changing the expected services', () => {
             const { services, expected } = announced()
 
             expect(services).toEqual(['0x1818', 'fc82'])

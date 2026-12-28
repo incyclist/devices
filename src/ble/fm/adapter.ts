@@ -13,7 +13,6 @@ import { LegacyProfile } from '../../antv2/types.js';
 import { sleep } from '../../utils/utils.js';
 import { InteruptableTask, TaskState } from '../../utils/task.js';
 import { BleZwiftPlaySensor } from '../zwift/play/index.js';
-import { useFeatureToggle } from '../../features/index.js';
 import FMResistanceMode from '../../modes/fm-resistance.js';
 import { Sport } from '../../types/sport.js';
 import RowerMode from '../../modes/rower.js';
@@ -71,14 +70,7 @@ export default class BleFmAdapter extends BleAdapter<IndoorBikeData,BleFitnessMa
         if (this.hubNotApplied)
             return false
 
-        return (this.device?.supportsVirtualShifting()??false) || this.supportsVirtualShiftingViaFC82()
-    }
-
-    protected supportsVirtualShiftingViaFC82(): boolean {
-        if (!this.getFeatureToggle().has('VirtualShiftingFC82'))
-            return false
-
-        return this.device?.supportsVirtualShiftingViaFC82()??false
+        return (this.device?.supportsVirtualShifting()??false) || (this.device?.supportsVirtualShiftingViaFC82()??false)
     }
 
     getSupportedCyclingModes() : Array<typeof CyclingMode> {
@@ -701,9 +693,6 @@ export default class BleFmAdapter extends BleAdapter<IndoorBikeData,BleFitnessMa
         return false
     }
 
-    protected getFeatureToggle() {
-        return useFeatureToggle()
-    }
 
 
 
