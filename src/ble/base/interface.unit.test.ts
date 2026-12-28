@@ -349,7 +349,7 @@ describe('BleInterface', () => {
 
             await waitForDevice(10)
 
-            expect(mocks.binding.setSupportedServices).toHaveBeenCalledWith(['0x1818','0x1826','0x180D','6E40FEC1-B5A3-F393-E0A9-E50E24DCCA9E'])
+            expect(mocks.binding.setSupportedServices).toHaveBeenCalledWith(['0x1818','0x1826','0x180D','6E40FEC1-B5A3-F393-E0A9-E50E24DCCA9E','fc82'])
             const announced = (mocks.binding.setSupportedServices as jest.Mock).mock.invocationCallOrder[0]
             const scanned = (mocks.binding.startScanning as jest.Mock).mock.invocationCallOrder[0]
             expect(announced).toBeLessThan(scanned)

@@ -13,7 +13,6 @@ import { BleZwiftPlaySensor } from "../zwift/play/sensor.js";
 import { CSP } from "../consts.js";
 import { BKOOL_SERVICE, isBkoolDeviceName } from "../bkool/consts.js";
 import { ZWIFT_FC82_UUID } from "../fm/consts.js";
-import { useFeatureToggle } from "../../features/index.js";
 import { getSideFromManufacturerData, getSideOfAddress, isZwiftTwinModel } from "../zwift/play/twin.js";
 import { sleep } from "../../utils/utils.js";
 
@@ -810,9 +809,6 @@ export class BleInterface   extends EventEmitter implements IBleInterface<BlePer
 
     // FC82 is only announced to the binding, it must not become a service that is expected from devices
     protected getServicesToAnnounce():string[] {
-        if (!useFeatureToggle().has('VirtualShiftingFC82'))
-            return this.expectedServices
-
         return [...(this.expectedServices??[]), ZWIFT_FC82_UUID]
     }
 
