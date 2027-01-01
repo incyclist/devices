@@ -783,6 +783,12 @@ describe('BleFmAdapter',()=>{
             adapter.logEvent = jest.fn()
         })
 
+        test('power and cadence are kept if the device does not report whether it supports them',async ()=>{
+            setFeatures({fitnessMachine:0,targetSettings:0,power:undefined,cadence:undefined,heartrate:true,setPower:false,setSlope:false,setResistance:false})
+            await adapter.checkCapabilities()
+            expect([...adapter.getCapabilities()].sort()).toEqual(['cadence','heartrate','power','speed'])
+        })
+
         test('before features are known, SIM mode is kept',()=>{
             adapter.setCyclingMode('Smart Trainer')
             expect(adapter.getCyclingMode().getName()).toBe('Smart Trainer')
