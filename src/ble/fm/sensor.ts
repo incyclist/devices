@@ -648,7 +648,7 @@ export default class BleFitnessMachineDevice extends TBleSensor {
 
             // Some bikes (e.g. TX-390XB, IC Bike) report no features at all, but do send power and cadence:
             // all bits zero means "unknown", not "not supported"
-            if (dataLength>0 && fitnessMachine===0 && targetSettings===0) {
+            if (dataLength>=8 && fitnessMachine===0 && targetSettings===0) {
                 power = power || undefined
                 cadence = undefined
             }

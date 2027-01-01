@@ -459,6 +459,12 @@ describe('BleFitnessMachineDevice',()=>{
             expect(res).toMatchObject({fitnessMachine:0,targetSettings:0,setPower:false,setSlope:false,setResistance:false})
         })
 
+        test('truncated value: power and cadence are not supported',async ()=>{
+            setupMock(ftms,'0240')
+            const res = await ftms.getFitnessMachineFeatures()
+            expect(res).toMatchObject({power:false,cadence:false})
+        })
+
         test('only target settings reported: power and cadence are not supported',async ()=>{
             setupMock(ftms,'0000000004000000')
             const res = await ftms.getFitnessMachineFeatures()
