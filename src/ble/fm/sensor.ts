@@ -625,7 +625,7 @@ export default class BleFitnessMachineDevice extends TBleSensor {
         const buffer = data ? Buffer.from(data) : undefined
         try {
 
-            let power = this.hasService(CSP)
+            let power: boolean|undefined = this.hasService(CSP)
             let heartrate = this.hasService(HRS)
             const dataLength = buffer?.length??0
 
@@ -637,7 +637,7 @@ export default class BleFitnessMachineDevice extends TBleSensor {
 
             power = power || (fitnessMachine & FitnessMachineFeatureFlag.PowerMeasurementSupported) !== 0
             heartrate = heartrate || (fitnessMachine & FitnessMachineFeatureFlag.HeartRateMeasurementSupported) !==0
-            const cadence = (fitnessMachine & FitnessMachineFeatureFlag.CadenceSupported)!==0
+            let cadence: boolean|undefined = (fitnessMachine & FitnessMachineFeatureFlag.CadenceSupported)!==0
 
             const setSlope = (targetSettings & TargetSettingFeatureFlag.IndoorBikeSimulationParametersSupported)!==0  
                             || (targetSettings & TargetSettingFeatureFlag.InclinationTargetSettingSupported)!==0  
@@ -645,6 +645,13 @@ export default class BleFitnessMachineDevice extends TBleSensor {
             const setPower = (targetSettings & TargetSettingFeatureFlag.PowerTargetSettingSupported)!==0  
             const setResistance = (targetSettings & TargetSettingFeatureFlag.ResistanceTargetSettingSupported)!==0
 
+
+            // Some bikes (e.g. TX-390XB, IC Bike) report no features at all, but do send power and cadence:
+            // all bits zero means "unknown", not "not supported"
+            if (dataLength>=8 && fitnessMachine===0 && targetSettings===0) {
+                power = power || undefined
+                cadence = undefined
+            }
 
             this._features = {fitnessMachine, targetSettings,power, heartrate, cadence, setPower, setSlope, setResistance}
 
