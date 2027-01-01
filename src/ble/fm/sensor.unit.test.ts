@@ -451,6 +451,26 @@ describe('BleFitnessMachineDevice',()=>{
 
         })
 
+        test('all bits zero: power and cadence are unknown, nothing can be controlled',async ()=>{
+            setupMock(ftms,'0000000000000000')
+            const res = await ftms.getFitnessMachineFeatures()
+            expect(res?.power).toBeUndefined()
+            expect(res?.cadence).toBeUndefined()
+            expect(res).toMatchObject({fitnessMachine:0,targetSettings:0,setPower:false,setSlope:false,setResistance:false})
+        })
+
+        test('truncated value: power and cadence are not supported',async ()=>{
+            setupMock(ftms,'0240')
+            const res = await ftms.getFitnessMachineFeatures()
+            expect(res).toMatchObject({power:false,cadence:false})
+        })
+
+        test('only target settings reported: power and cadence are not supported',async ()=>{
+            setupMock(ftms,'0000000004000000')
+            const res = await ftms.getFitnessMachineFeatures()
+            expect(res).toMatchObject({power:false,cadence:false,setResistance:true})
+        })
+
         test('recognises Heart Rate Service from discovered GATT UUIDs', async () => {
             // Bluefin TOUR 5.0: FTMS bitmap does not advertise HR,
             // but the peripheral exposes a separate 0x180D service.
